@@ -2,7 +2,7 @@
 
 Ureka 대화·설정·추천 API 호출 서비스의 초기 실행 기반입니다. 실제 업무 기능은 후속 구현합니다.
 
-Kotlin 1.9.25 / Spring Boot 3.5.16 / Java 21 / Gradle 8.14.5를 사용하는 실행 기반입니다. 현재 TravelPlanner의 백엔드 기본 버전과 맞췄습니다. JPA·Redis·Security·Flyway는 필요한 기능과 DB 계약을 구현할 때 추가합니다.
+Kotlin 1.9.25 / Spring Boot 3.5.16 / Java 21 / Gradle 8.14.5를 사용하는 실행 기반입니다. JPA·Redis·Security·Flyway는 필요한 기능과 DB 계약을 구현할 때 추가합니다.
 
 ```sh
 ./gradlew test bootJar
