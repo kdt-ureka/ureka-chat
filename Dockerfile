@@ -1,15 +1,23 @@
-FROM eclipse-temurin:21-jdk-jammy AS build
-WORKDIR /workspace
-COPY gradlew settings.gradle.kts build.gradle.kts ./
-COPY gradle ./gradle
-RUN chmod +x gradlew
-COPY src ./src
-RUN --mount=type=cache,target=/root/.gradle,sharing=locked ./gradlew --no-daemon test bootJar
-
-FROM eclipse-temurin:21-jre-jammy AS runtime
-RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
+FROM python:3.12-slim AS dependencies
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY --from=build --chown=10001:10001 /workspace/build/libs/app.jar ./app.jar
+COPY requirements.txt ./
+RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir --require-hashes -r requirements.txt
+
+FROM dependencies AS test
+COPY requirements-dev.txt ./
+RUN python -m venv /opt/test-venv && /opt/test-venv/bin/pip install --no-cache-dir --require-hashes -r requirements-dev.txt
+COPY pyproject.toml ./
+COPY app ./app
+COPY tests ./tests
+RUN /opt/test-venv/bin/ruff check . && /opt/test-venv/bin/ruff format --check . && /opt/test-venv/bin/python -m pytest -q
+
+FROM python:3.12-slim AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH"
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home app
+WORKDIR /app
+COPY --from=test /opt/venv /opt/venv
+COPY --from=test /app/app ./app
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70.0", "-jar", "/app/app.jar"]
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
