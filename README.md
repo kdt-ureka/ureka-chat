@@ -1,5 +1,7 @@
 # ureka-chat
 
+> 공통 기준 문서(요구사항·API 계약·ERD·아키텍처·개발 규칙)는 [kdt-ureka/ureka-docs](https://github.com/kdt-ureka/ureka-docs)에 있습니다. 이 저장소 문서와 다르면 ureka-docs가 기준입니다. Docker 등 공통 가이드는 [ureka-docs/guides](https://github.com/kdt-ureka/ureka-docs/tree/main/guides)를 봅니다.
+
 Ureka 대화·설정·추천 API 호출 서비스의 초기 실행 기반입니다.
 
 Python 3.12 / FastAPI를 사용합니다. 업무 API, 인증, DB·Redis 연결, 추천 서비스 호출은 아직 구현하지 않았습니다. 필요한 라이브러리는 해당 기능과 DB 계약을 구현할 때 추가합니다.
