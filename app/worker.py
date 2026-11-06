@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.adapters.auth import Actor
-from app.errors import DomainError
+from app.errors import MESSAGES, DomainError
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
@@ -21,6 +21,7 @@ from app.types import WorkerJob
 
 
 async def finish_failure(job: WorkerJob, code: str, message: str) -> None:
+    message = MESSAGES.get(code, message)
     async with database() as conn:
         try:
             await ensure_actor(conn, job["actor"])

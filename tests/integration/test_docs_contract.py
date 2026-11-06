@@ -2,6 +2,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from app.main import app
 from tests.integration.test_chat_flow import CONTENT, create_custom
@@ -38,13 +39,14 @@ def test_expired_has_distinct_code(flow):
 
 def test_method_and_not_found_envelope(flow):
     client, *_ = flow
-    for path, status, code in [
-        ("/api/chat/v1/recommendations", 405, "COMMON_METHOD_NOT_ALLOWED"),
-        ("/missing-contract-resource", 404, "COMMON_NOT_FOUND"),
+    for path, status, code, message in [
+        ("/api/chat/v1/recommendations", 405, "COMMON_METHOD_NOT_ALLOWED", "지원하지 않는 요청입니다."),
+        ("/missing-contract-resource", 404, "COMMON_NOT_FOUND", "찾을 수 없습니다"),
     ]:
         r = client.get(path)
         assert r.status_code == status
         assert r.json().get("error", {}).get("code") == code, "DOC-HTTP-ERROR"
+        assert r.json()["error"]["message"] == message
         assert "requestId" in r.json()["meta"]
 
 
@@ -217,3 +219,42 @@ def test_openapi_documents_input_requirements(flow):
     assert key["required"] is True and key["schema"].get("format") == "uuid", "DOC-INPUT-SCHEMA"
     text = doc["components"]["schemas"]["ChatInput"]["properties"]["text"]
     assert text["minLength"] == 1 and text["maxLength"] == 2000, "DOC-INPUT-SCHEMA"
+
+
+@pytest.mark.parametrize("failure", ["expired", "recovered"])
+def test_worker_timeout_message_sse_state_and_replay(flow, monkeypatch, failure):
+    from datetime import datetime, timedelta, timezone
+
+    import app.worker as worker
+
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original_claim = worker.claim
+
+    async def failed_claim():
+        job = await original_claim()
+        if job:
+            if failure == "expired":
+                job["deadline"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+            else:
+                job["recovered"] = True
+        return job
+
+    monkeypatch.setattr(worker, "claim", failed_claim)
+    headers = {**headers, "Idempotency-Key": str(uuid4())}
+    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    response = client.post(path, json={"text": "timeout"}, headers=headers)
+    assert "event: error" in response.text and "event: done" not in response.text
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    error = events[-1]
+    assert error["code"] == "AI_TIMEOUT"
+    assert error["message"] == "AI 응답이 지연되고 있습니다", "DOC-WORKER-MESSAGE"
+    assert error["quotaCharged"] is True
+    identity = events[0]["chatRequestId"]
+    state_path = "/api/chat/v1/chat-requests/" + identity
+    state = client.get(state_path, headers=headers).json()["data"]["chatRequest"]
+    assert state["error"] == {"code": "AI_TIMEOUT", "message": "AI 응답이 지연되고 있습니다"}
+    replay = client.post(path, json={"text": "timeout"}, headers=headers)
+    assert replay.json()["data"]["chatRequest"]["status"] == "FAILED"
+    assert client.get(state_path, headers=headers).json()["data"]["chatRequest"]["error"] == state["error"]
+    assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
