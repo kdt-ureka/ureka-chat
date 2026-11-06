@@ -1,88 +1,105 @@
 # ureka-chat
 
-> 공통 기준 문서(요구사항·API 계약·ERD·아키텍처·개발 규칙)는 [kdt-ureka/ureka-docs](https://github.com/kdt-ureka/ureka-docs)에 있습니다. 이 저장소 문서와 다르면 ureka-docs가 기준입니다. Docker 등 공통 가이드는 [ureka-docs/guides](https://github.com/kdt-ureka/ureka-docs/tree/main/guides)를 봅니다.
+[ureka-docs](https://github.com/kdt-ureka/ureka-docs)가 요구사항·API·DB·협업 규칙의 기준입니다. 이 저장소는 Python 3.12 / FastAPI 기반 chat 서비스이며 PostgreSQL 18, SQLAlchemy async + psycopg, Alembic을 사용합니다.
 
-Ureka 대화·설정·추천 API 호출 서비스의 초기 실행 기반입니다.
+## 로컬 실행
 
-Python 3.12 / FastAPI를 사용합니다. 업무 API, 인증, DB·Redis 연결, 추천 서비스 호출은 아직 구현하지 않았습니다. 필요한 라이브러리는 해당 기능과 DB 계약을 구현할 때 추가합니다.
-
-## Docker로 실행 (기본)
-
-Docker가 실행 중인 상태에서 이 저장소 폴더 안에서 실행합니다. 로컬에 Python이나 가상 환경을 설치할 필요가 없습니다.
+Docker Desktop 실행 후 다음 명령을 저장소에서 실행합니다.
 
 ```sh
-docker build -t ureka-chat:local .
-docker run --rm --name ureka-chat-check -p 127.0.0.1:8082:8080 ureka-chat:local
-```
-
-실행 후 별도 터미널에서 응답을 확인합니다.
-
-```sh
-curl -fsS http://127.0.0.1:8082/healthz
+docker compose build test
+docker compose up -d api worker
+docker compose run --rm fixture-token python -m tests.smoke_local
 curl -fsS http://127.0.0.1:8082/readyz
-curl -fsS http://127.0.0.1:8082/internal/bootstrap
 ```
 
-- 컨테이너 내부 포트는 8080, 호스트 포트는 8082입니다.
-- 빌드 중 `ruff check`·`ruff format --check`·`pytest`를 실행합니다. 하나라도 실패하면 빌드가 중단됩니다.
-- 런타임 이미지에는 실행 의존성과 `app` 코드만 들어갑니다. 테스트 도구·`.env`·키는 복사하지 않습니다. 컨테이너는 비root 사용자(uid 10001)로 실행합니다.
-- 실행 중인 터미널에서 `Ctrl+C`로 종료하면 컨테이너가 삭제됩니다.
-- 코드를 변경하면 이미지를 다시 빌드하고 컨테이너를 다시 실행합니다.
-- 호스트 포트가 사용 중이면 `127.0.0.1:8082:8080`의 `8082`와 확인 주소를 함께 변경합니다.
+호스트 포트는 127.0.0.1:8082입니다. API, 별도 worker, 모의 추천/content HTTP 서버, PostgreSQL을 실행합니다. migration과 합성 시스템 페르소나 seed는 전용 시작 컨테이너가 적용합니다. 실제 외부 AI나 사용자 데이터는 사용하지 않습니다. API·worker에는 테스트 공개키만 제공하고 테스트 개인키는 별도 fixture 도구 볼륨에 둡니다.
 
-## 가상 환경으로 직접 실행 (선택)
-
-IDE 디버깅이나 로컬 개발 시 사용할 수 있습니다. 팀 공통 버전은 Python 3.12입니다. `.python-version`은 버전 관리 도구용 안내 파일이며 Python을 자동 설치하지 않습니다.
+스모크 명령은 매번 별도 합성 이용자를 만들어 실제 HTTP로 인증·페르소나·SSE·상태 복구·장르 추천을 검사하고 종료 시 그 이용자를 정리합니다. 수동 Swagger 계정의 한도를 소모하지 않으며 토큰을 출력하지 않습니다. 로컬 개발용 회원 JWT가 필요하면 다음 명령으로 발급할 수 있습니다. 이 토큰과 키는 로컬 합성 데이터 전용입니다.
 
 ```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install --require-hashes -r requirements-dev.txt
-python -m pip install --no-deps -e .
-python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8082
+docker compose run --rm fixture-token python -m tests.local_fixtures token
 ```
 
-검사는 다음 명령으로 합니다.
+Swagger는 http://127.0.0.1:8082/docs 를 새로고침한 뒤 **Authorize** 버튼을 누릅니다. Value에는 `Bearer ` 접두어 없이 JWT 문자열만 붙여 넣고 Authorize → Close를 누르세요. Swagger가 Authorization 헤더에 Bearer를 붙여 전달합니다. 토큰 수명은 15분이므로 만료되면 다시 발급합니다.
+
+예를 들어 위 토큰을 `LOCAL_TOKEN`에 넣은 뒤 목록을 조회합니다.
 
 ```sh
-python -m ruff check .
-python -m ruff format --check .
-python -m pytest -q
+curl -fsS http://127.0.0.1:8082/api/chat/v1/personas -H "Authorization: Bearer $LOCAL_TOKEN"
 ```
 
-`.venv`는 커밋하지 않습니다. Docker와 로컬 서버를 같은 호스트 포트로 동시에 실행하지 않습니다.
+로컬 카탈로그의 장르 UUID는 `00000000-0000-7000-8000-000000000001`~`003`입니다. 운영 seed가 아니며 운영 ID로 복사하지 않습니다.
 
-## 의존성 고정 파일
-
-`pyproject.toml`이 의존성 선언의 기준이고, `requirements.txt`·`requirements-dev.txt`에 실행·개발 의존성의 버전과 해시를 기록합니다. 의존성을 바꾸면 담당자가 두 파일을 다시 생성해 함께 커밋합니다. 해시는 손으로 고치지 않습니다.
-
-이미지와 같은 Linux/Python 3.12에서 생성합니다. 로컬 Python은 필요 없습니다.
+PostgreSQL은 tmpfs를 사용합니다. 컨테이너를 삭제·재생성하면 로컬 데이터가 사라집니다. 테스트 DB `ureka_chat_test`와 수동 실행용 `ureka_chat_local_test`를 분리하여 회귀 테스트가 수동 실행 데이터를 지우지 않게 했습니다. 테스트·migration 명령에 운영 DB URL을 넣지 않습니다. 기존 다른 Compose 프로젝트와 볼륨은 사용하지 않습니다.
 
 ```sh
-docker build -f Dockerfile.tools -t ureka-chat-tools:local .
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace" ureka-chat-tools:local
+docker compose down
 ```
 
-파일은 현재 저장소에 저장됩니다. 이 컨테이너는 고정 파일 생성 도구이며 서버 실행 방식이 아닙니다. 생성 후 diff를 확인하고 Docker 빌드(검사·테스트 포함)를 다시 실행합니다.
+이 명령은 이 프로젝트 컨테이너를 종료합니다. 키 볼륨은 유지됩니다. 초기화가 필요할 때만 로컬 데이터 폐기를 확인하고 별도로 처리합니다.
 
-## 환경 변수
+## 검증
 
-현재 필수 환경 변수는 없으며 `.env` 없이 실행됩니다. 로컬에서 환경 파일이 필요해지면 `cp .env.example .env`로 만듭니다. 프로젝트 루트 `.env`만 읽고 상위 폴더의 `.env`는 읽지 않습니다. `.env`는 커밋하거나 이미지에 복사하지 않습니다. Docker에서는 `--env-file .env`로 필요한 값만 전달합니다.
+```sh
+docker compose build test
+docker compose run --rm test python -m pytest -q
+docker compose run --rm test python -m ruff check .
+docker compose run --rm test python -m ruff format --check .
+docker compose run --rm test python -m pip check
+docker build -t ureka-chat:local .
+```
 
-## 현재 구현 범위와 주의 사항
+통합 테스트는 실제 PostgreSQL을 사용하며 `TEST_DATABASE_URL`이 없는 이미지 빌드에서는 명시적으로 skip합니다. CI의 테스트 job은 PostgreSQL 18을 제공하므로 통합 테스트도 실행합니다. `TEST_DATABASE_URL`은 이름이 `ureka_chat_test`인 전용 DB만 허용하며, 통합 테스트는 그 DB의 chat 스키마와 migration 버전을 초기화한 뒤 새로 검증합니다. API 테스트는 HTTPX 모의 transport, 실행 스모크는 실제 모의 HTTP 서버를 사용합니다.
 
-| 경로 | 현재 동작 |
+Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타입 힌트를 작성하고 AST 회귀 검사로 누락을 확인합니다. 타입 검사와 coverage 도구/임계값은 현재 구성되어 있지 않습니다. 테스트 통과는 실제 인증 서비스·추천 서비스 연동이나 운영 성능 달성을 뜻하지 않습니다.
+
+## 구현 범위
+
+- API-CHAT-004·005: 시스템/본인 커스텀 목록, 회원당 하나 생성, 유효 장르 최소 3개.
+- API-CHAT-006: Must 기본 취향 수정과 기존 대화 유지. 이름 변경은 후속.
+- API-CHAT-008·010: 시스템 장르 추천, 별도 한도, 직전 다음 한 번 제외, 검증된 시청처 링크와 멱등 시청 기록.
+- API-CHAT-011~013: 소유자 대화 목록·대화·메시지 페이지 조회.
+- API-CHAT-014~016: 회원 커스텀 채팅 SSE, 상태 복구, 한도 조회. 시스템 자유 채팅은 후속 Should.
+- 내부 subject-cleanups: 탈퇴/비회원 만료 삭제, 중복 처리, 늦은 작업 차단. 차단 기록은 안전한 제거 조건이 확정되기 전 삭제하지 않습니다.
+- 접수와 차감은 원자적이며 접수 후 실패해도 차감합니다. PostgreSQL worker lease와 10초 기한을 사용하며 HTTP 연결 종료가 작업을 취소하지 않습니다.
+- `/healthz`는 생존, `/readyz`는 DB 연결, `/internal/v1/metrics`는 내부 토큰으로 보호한 로컬 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
+
+이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 Gemini/RAG 호출과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·이름 변경·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. 성인 여부로 추가 노출 필터를 적용하지 않습니다.
+
+## 응답·후속 요청 계약
+
+추천 item은 `{content, reason, watchProviders, externalRating}`의 중첩 구조입니다. 평점이 없으면 null을 유지합니다. 공개 시간은 +09:00으로 보내고 DB는 UTC로 유지합니다. 기존 로컬 snapshot의 평탄한 카드는 조회 adapter에서 새 형식으로 변환하므로 기존 대화를 삭제할 필요가 없습니다.
+
+동일 actor/persona의 후속 요청은 마지막 완료 입력의 조건을 유지하고, 명시한 빈 배열은 해당 선택을 해제합니다. finalOverrides가 conditions보다 우선합니다. 직전 비어 있지 않은 성공 추천을 다음 추천에서 제외하고, 실패·0편은 그 기준을 덮어쓰지 않습니다. 완료된 멱등 키는 현재 카탈로그 장애와 무관하게 저장 결과를 재사용하되 인증·소유권·탈퇴 차단은 다시 확인합니다.
+
+만료 JWT는 AUTH_TOKEN_EXPIRED, 누락은 AUTH_UNAUTHORIZED로 구분합니다. 오류·상태 코드와 공개 DTO를 OpenAPI에 등록하고, X-Request-Id는 HTTP 응답·내부 호출·worker에서 동일하게 사용합니다.
+
+## 인증과 환경 변수
+
+기본 `AUTH_CONTRACT_MODE=disabled`에서는 운영 인증 계약을 임의로 추측하지 않고 인증 요청을 거부합니다. `local-fixture` 모드만 테스트 claim(`sub`, `actorId`, `kind`, 회원 `userId`, `iat`, `exp`, `iss`, `aud`)을 RS256으로 검증합니다. 실제 인증 서비스 claim·키 회전·폐기 조회는 auth 담당의 계약 확정 후 adapter를 교체해야 합니다. 내부 인증은 문서의 X-Internal-Token 기준이며 NetworkPolicy 검증 전 임의 제거하지 않습니다.
+
+| 변수 | 용도 |
 |---|---|
-| GET /healthz | 프로세스 생존 상태 `{"status":"ok"}` |
-| GET /readyz | 앱 준비 상태 `{"status":"ok"}`. DB·Redis·다른 서비스 의존성 검사는 포함하지 않음 |
-| GET /internal/bootstrap | 초기 실행 확인용 `{"service":"ureka-chat","status":"bootstrap","businessFeatures":"not-implemented"}`. 업무 API가 아니며 외부 Ingress에 노출하지 않음 |
+| DATABASE_URL | PostgreSQL SQLAlchemy URL (`postgresql+psycopg://...`) |
+| TEST_DATABASE_URL | 명시적 테스트 DB URL, 회귀 테스트 데이터 초기화 대상 |
+| AUTH_CONTRACT_MODE | 기본 disabled, 로컬 합성 테스트는 local-fixture |
+| JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | 테스트 RS256 공개키 PEM 또는 파일 |
+| JWT_ISSUER / JWT_AUDIENCE | 로컬 기본 ureka-local / ureka-chat |
+| INTERNAL_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
+| RECOMMEND_BASE_URL / CONTENT_BASE_URL | 외부 서비스 주소, 로컬에서는 모의 provider |
 
-- 실제 대화·설정·추천 API 연동, 인증·권한, DB·Redis 연결은 후속 구현입니다.
-- DB 스키마를 자동 생성하지 않습니다. ERD 협의 후 migration과 연결을 추가합니다.
-- 통합 Compose는 별도 로컬 개발 환경 묶음에서 관리하며 이 저장소에는 포함하지 않았습니다.
+`.env`는 저장소 루트 파일만 읽으며 이미지에는 넣지 않습니다. 실제 secret은 커밋하지 않습니다. migration은 서버가 자동 실행하지 않으며 운영 DB에 문서 DDL을 직접 실행하지 않습니다.
 
-## 협업 및 배포 원칙
+```sh
+python -m alembic upgrade head
+python -m app.worker
+```
 
-- 작업 브랜치 → PR → main을 사용하며 develop 브랜치는 두지 않습니다.
-- dev/prod는 GitOps 환경별 설정으로 구분합니다.
-- main 병합은 prod 배포를 뜻하지 않습니다.
+직접 실행하려면 Python 3.12 가상 환경에 해시 고정 의존성을 설치하고 위 환경 변수를 제공해야 합니다. 기본 권장 환경은 Docker입니다.
+
+## 의존성 고정과 배포 경계
+
+`pyproject.toml`이 선언 기준이고 requirements 두 파일은 기존 `Dockerfile.tools`와 `scripts/lock-dependencies.sh`로 Linux/Python 3.12에서 생성합니다. 해시는 손으로 수정하지 않습니다. runtime 이미지는 비root로 실행하며 테스트 도구·fixture·개인키를 포함하지 않습니다.
+
+코드 변경은 이슈·작업 브랜치·PR과 승인 절차를 거칩니다. main 병합은 prod 배포가 아닙니다. 실제 auth/content/recommend 연동, 운영 seed, 러닝타임 검색 계약, GitOps·모니터링 대시보드/알람 연결은 후속 인계 대상으로 남아 있습니다.

@@ -1,0 +1,614 @@
+import asyncio
+import json
+import threading
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+
+from app.main import app
+from tests.integration.test_persona_api import GENRES, SYSTEM
+
+CONTENT = str(uuid4())
+OTT = str(uuid4())
+
+
+@pytest.fixture
+def flow(api):
+    client, headers, token, url = api
+    original = app.state.provider_transport
+    calls = []
+    result = {
+        "responseType": "RECOMMEND",
+        "replyText": "추천합니다",
+        "recommendations": [{"contentId": CONTENT, "reason": "취향에 맞아요"}],
+        "promptVersion": "test",
+        "modelVersion": "mock",
+    }
+
+    def transport(request):
+        if request.url.path == "/internal/v1/recommendations":
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, json=result)
+        if request.url.path == "/internal/v1/contents":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "content": {
+                                "contentId": CONTENT,
+                                "title": "합성 작품",
+                                "runtimeMinutes": 90,
+                                "genreIds": GENRES,
+                                "description": "test",
+                                "isAdult": True,
+                            },
+                            "watchProviders": [],
+                            "externalRating": None,
+                        }
+                    ]
+                },
+            )
+        if "/watch-links/" in request.url.path:
+            return httpx.Response(
+                200,
+                json={"contentId": CONTENT, "ottProviderId": OTT, "targetUrl": "https://example.com/watch"},
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(transport)
+    stop = threading.Event()
+
+    def worker_loop():
+        while not stop.wait(0.02):
+            runner = getattr(app.state, "run_worker_once", None)
+            if runner:
+                asyncio.run(runner(app))
+
+    thread = threading.Thread(target=worker_loop, daemon=True)
+    thread.start()
+    yield client, headers, token, url, result, calls
+    stop.set()
+    thread.join(timeout=3)
+    app.state.provider_transport = original
+
+
+def create_custom(flow):
+    client, headers, *_ = flow
+    response = client.post(
+        "/api/chat/v1/personas",
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+        json={"genreIds": GENRES},
+    )
+    assert response.status_code == 201
+    return response.json()["data"]["persona"]["personaId"]
+
+
+def test_genre_recommendation(flow):
+    client, headers, _, _, _, calls = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201, "AC-T11-PROTECTED AC-T10-PROTECTED"
+    recommendation = response.json()["data"]["recommendation"]
+    assert recommendation["shortage"] is True
+    assert recommendation["items"][0]["content"]["contentId"] == CONTENT
+    assert calls[-1]["targetCount"] == 3
+    quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
+    assert quota["genreRecommendationQuota"]["used"] == 1
+    assert quota["chatQuota"]["used"] == 0
+
+
+def test_custom_sse_and_state_recovery(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "추천해줘"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 200, "AC-T15-PROTECTED"
+    assert "event: accepted" in response.text
+    assert "event: done" in response.text, "AC-T21-PROTECTED"
+    assert "event: error" not in response.text
+    chunks = [json.loads(x[6:]) for x in response.text.splitlines() if x.startswith("data: ")]
+    identity = chunks[0]["chatRequestId"]
+    state = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=headers).json()["data"][
+        "chatRequest"
+    ]
+    assert state["status"] == "COMPLETED", "AC-T23-PROTECTED"
+    assert state["assistantMessage"]["text"] == "추천합니다"
+    assert state["quotaCharged"] is True, "AC-T23-RECOVERY"
+
+
+def test_empty_chat_not_charged(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "  "},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 400, "AC-T05-CHATINPUT"
+    assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 0
+
+
+def test_provider_failure_keeps_charge(flow):
+    client, headers, _, _, result, _ = flow
+    persona = create_custom(flow)
+    result.pop("recommendations")
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "추천해줘"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 200, "AC-T22-PROTECTED"
+    assert "event: error" in response.text
+    assert "event: done" not in response.text
+    assert (
+        client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
+    ), "AC-T22-CHARGED"
+
+
+def test_general_conversation_no_recommendation(flow):
+    client, headers, _, _, result, _ = flow
+    persona = create_custom(flow)
+    result["recommendations"] = None
+    result["responseType"] = "CHAT"
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "안녕"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 200, "AC-T19-PROTECTED"
+    assert "event: done" in response.text
+    assert "event: result" not in response.text, "AC-CHAT-ORDINARY"
+
+
+def test_watch_click(flow):
+    client, headers, *_ = flow
+    headers = {**headers, "Idempotency-Key": str(uuid4())}
+    response = client.post(
+        f"/api/chat/v1/contents/{CONTENT}/watch-clicks", json={"ottProviderId": OTT}, headers=headers
+    )
+    assert response.status_code == 201, "AC-T25-PROTECTED"
+    assert response.json()["data"]["watched"] is True, "AC-T25-WATCHED"
+    assert (
+        client.post(
+            f"/api/chat/v1/contents/{CONTENT}/watch-clicks", json={"ottProviderId": OTT}, headers=headers
+        ).json()["data"]
+        == response.json()["data"]
+    )
+
+
+def test_cleanup_fence(flow):
+    client, headers, token, url, *_ = flow
+    create_custom(flow)
+    import jwt
+
+    claims = jwt.decode(token(), options={"verify_signature": False})
+    cleanup_id = str(uuid4())
+    path = "/internal/v1/subject-cleanups/" + cleanup_id
+    for _ in range(2):
+        response = client.put(
+            path,
+            json={"subjectKind": "MEMBER", "subjectId": claims["userId"]},
+            headers={"X-Internal-Token": "local-test-token"},
+        )
+        assert response.status_code == 204, "AC-T26-PROTECTED"
+    assert client.get("/api/chat/v1/personas", headers=headers).status_code == 401, "AC-T26-BLOCKED"
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.personas WHERE kind='CUSTOM'").fetchone()[0] == 0
+
+
+def test_preference_edit_preserves_conversation(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    response = client.patch(
+        f"/api/chat/v1/personas/{persona}",
+        json={"preferences": {"genreIds": GENRES[::-1], "ottProviderIds": []}},
+        headers=headers,
+    )
+    assert response.status_code == 200, "AC-T09-PROTECTED"
+    assert response.json()["data"]["persona"]["personaId"] == persona
+    assert response.json()["data"]["persona"]["preferences"]["genreIds"] == GENRES[::-1], "AC-T09-PREFERENCES"
+    response = client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers)
+    assert response.status_code == 200, "AC-T14-PROTECTED"
+    assert response.json()["data"]["conversation"] is None
+
+
+def test_partial_missing_and_zero(flow):
+    client, headers, _, _, result, _ = flow
+    result["recommendations"] = [{"contentId": str(uuid4()), "reason": "없음"}]
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201, "AC-T18-MISSING"
+    assert response.json()["data"]["recommendation"]["items"] == [], "AC-T18-PROTECTED"
+    assert response.json()["data"]["recommendation"]["shortage"] is True
+
+
+def test_previous_result_excluded_once(flow):
+    client, headers, _, _, _, calls = flow
+    body = {"personaId": SYSTEM, "genreIds": GENRES}
+    first = client.post(
+        "/api/chat/v1/recommendations", json=body, headers={**headers, "Idempotency-Key": str(uuid4())}
+    ).json()["data"]["recommendation"]
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={**body, "previousRecommendationId": first["recommendationId"]},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201
+    assert calls[-1]["excludedContentIds"] == [CONTENT], "AC-T20-PROTECTED"
+    client.post(
+        "/api/chat/v1/recommendations", json=body, headers={**headers, "Idempotency-Key": str(uuid4())}
+    )
+    assert calls[-1]["excludedContentIds"] == [CONTENT]
+
+
+def test_context_twenty_completed_messages(flow):
+    client, headers, token, url, _, calls = flow
+    persona = create_custom(flow)
+    import jwt
+
+    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    conversation = str(uuid4())
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id) VALUES (%s,%s,%s)",
+            (conversation, actor, persona),
+        )
+        for index in range(24):
+            conn.execute(
+                "INSERT INTO chat.messages(message_id,conversation_id,sequence_no,role,content,status,completed_at) VALUES (%s,%s,%s,'USER',%s,'COMPLETED',CURRENT_TIMESTAMP)",
+                (uuid4(), conversation, index + 1, str(index)),
+            )
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "current"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in response.text
+    assert [m["text"] for m in calls[-1]["conversationMessages"]] == [str(x) for x in range(4, 24)], (
+        "AC-T16-PROTECTED"
+    )
+    edited = client.patch(
+        f"/api/chat/v1/personas/{persona}",
+        json={"preferences": {"genreIds": GENRES[::-1], "ottProviderIds": []}},
+        headers=headers,
+    )
+    assert edited.status_code == 200
+    assert (
+        client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers).json()["data"][
+            "conversation"
+        ]["conversationId"]
+        == conversation
+    ), "AC-T09-PRESERVED"
+
+
+def test_atomic_last_quota(flow):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import jwt
+
+    client, headers, token, url, *_ = flow
+    client.get("/api/chat/v1/message-quota", headers=headers)
+    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO chat.daily_message_usage(actor_id,usage_date,usage_kind,daily_limit,used_count) VALUES (%s,%s,'GENRE_RECOMMENDATION',10,9)",
+            (actor, datetime.now(ZoneInfo("Asia/Seoul")).date()),
+        )
+
+    def submit(_):
+        return client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": SYSTEM, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(submit, range(2)))
+    assert sorted(statuses) == [201, 429], "AC-T12-PROTECTED"
+
+
+def test_guest_expiry_cleanup(flow):
+    from app.worker import maintenance
+
+    client, _, token, url, *_ = flow
+    headers = {"Authorization": "Bearer " + token("GUEST")}
+    assert client.get("/api/chat/v1/personas", headers=headers).status_code == 200
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.participants SET expires_at=CURRENT_TIMESTAMP-interval '1 second' WHERE kind='GUEST'"
+        )
+    asyncio.run(maintenance())
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.participants WHERE kind='GUEST'").fetchone()[0] == 0, (
+            "AC-T27-PROTECTED"
+        )
+    assert client.get("/api/chat/v1/personas", headers=headers).status_code == 401
+
+
+def test_recovered_lease_does_not_recall_provider(api):
+    from app.adapters.auth import actor_from_token
+    from app.schemas.chat import ChatInput
+    from app.services.chat import accept_chat
+    from app.worker import run_once
+
+    client, headers, _, url = api
+    response = client.post(
+        "/api/chat/v1/personas",
+        json={"genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    persona = response.json()["data"]["persona"]["personaId"]
+    actor = asyncio.run(actor_from_token(headers["Authorization"]))
+    accepted, _ = asyncio.run(accept_chat(actor, persona, ChatInput(text="test"), str(uuid4())))
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.chat_requests SET lease_owner='old',lease_until=CURRENT_TIMESTAMP-interval '1 second' WHERE chat_request_id=%s",
+            (accepted["chatRequestId"],),
+        )
+    asyncio.run(run_once(app))
+    state = client.get("/api/chat/v1/chat-requests/" + accepted["chatRequestId"], headers=headers).json()[
+        "data"
+    ]["chatRequest"]
+    assert state["status"] == "FAILED", "AC-T17-PROTECTED"
+    assert state["error"]["code"] == "AI_TIMEOUT", "AC-T17-LEASE"
+
+
+def test_safe_metrics(flow):
+    client, headers, *_ = flow
+    client.get("/api/chat/v1/message-quota", headers=headers)
+    response = client.get("/internal/v1/metrics", headers={"X-Internal-Token": "local-test-token"})
+    assert response.status_code == 200, "AC-T28-PROTECTED"
+    assert "chat_requests_total" in response.text
+    assert "Bearer" not in response.text
+    assert client.get("/internal/v1/metrics").status_code == 401
+
+
+def test_history_pagination_and_ownership(flow):
+    client, headers, token, *_ = flow
+    persona = create_custom(flow)
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "history"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in response.text
+    conversation = client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers).json()[
+        "data"
+    ]["conversation"]["conversationId"]
+    response = client.get(f"/api/chat/v1/conversations/{conversation}/messages?limit=1", headers=headers)
+    assert response.status_code == 200, "AC-T14-HISTORY"
+    page = response.json()["data"]
+    assert page["items"][0]["role"] == "ASSISTANT", "AC-T14-ORDER"
+    next_page = client.get(
+        f"/api/chat/v1/conversations/{conversation}/messages",
+        params={"limit": 1, "cursor": page["nextCursor"]},
+        headers=headers,
+    ).json()["data"]
+    assert next_page["items"][0]["role"] == "USER"
+    assert next_page["nextCursor"] is None
+    assert (
+        client.get(
+            f"/api/chat/v1/conversations/{conversation}/messages?cursor=bad", headers=headers
+        ).status_code
+        == 400
+    )
+    other = str(uuid4())
+    other_headers = {"Authorization": "Bearer " + token(sub=other, actorId=other, userId=str(uuid4()))}
+    assert (
+        client.get(f"/api/chat/v1/conversations/{conversation}/messages", headers=other_headers).status_code
+        == 404
+    )
+    assert (
+        client.get("/api/chat/v1/conversations", headers=headers).json()["data"]["items"][0]["conversationId"]
+        == conversation
+    )
+
+
+def test_cleanup_while_worker_waits(api):
+    import jwt
+
+    from app.adapters.auth import actor_from_token
+    from app.schemas.chat import ChatInput
+    from app.services.chat import accept_chat
+    from app.worker import run_once
+
+    client, headers, token, url = api
+    persona = client.post(
+        "/api/chat/v1/personas",
+        json={"genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    ).json()["data"]["persona"]["personaId"]
+    actor = asyncio.run(actor_from_token(headers["Authorization"]))
+    asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
+    entered, released = threading.Event(), threading.Event()
+    original = app.state.provider_transport
+
+    def delayed(request):
+        if request.url.path == "/internal/v1/recommendations":
+            entered.set()
+            if not released.wait(3):
+                raise RuntimeError("test synchronization timeout")
+            return httpx.Response(
+                200, json={"responseType": "CHAT", "replyText": "late", "recommendations": None}
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(delayed)
+    thread = threading.Thread(target=lambda: asyncio.run(run_once(app)))
+    thread.start()
+    try:
+        assert entered.wait(2)
+        user = jwt.decode(token(), options={"verify_signature": False})["userId"]
+        assert (
+            client.put(
+                "/internal/v1/subject-cleanups/" + str(uuid4()),
+                json={"subjectKind": "MEMBER", "subjectId": user},
+                headers={"X-Internal-Token": "local-test-token"},
+            ).status_code
+            == 204
+        )
+    finally:
+        released.set()
+        thread.join(timeout=4)
+        app.state.provider_transport = original
+    assert not thread.is_alive()
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.messages").fetchone()[0] == 0, "AC-T26-LATEWRITE"
+        assert conn.execute("SELECT count(*) FROM chat.participants").fetchone()[0] == 0, (
+            "AC-CLEANUP-LATEACTOR"
+        )
+
+
+def test_provider_outage_is_not_zero(flow):
+    client, headers, *_ = flow
+    original = app.state.provider_transport
+
+    def outage(request):
+        if request.url.path == "/internal/v1/contents":
+            return httpx.Response(503)
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(outage)
+    try:
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": SYSTEM, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 503, "AC-T18-OUTAGE"
+        assert (
+            client.get("/api/chat/v1/message-quota", headers=headers).json()["data"][
+                "genreRecommendationQuota"
+            ]["used"]
+            == 1
+        )
+    finally:
+        app.state.provider_transport = original
+
+
+def test_kst_midnight_uses_distinct_date(flow):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.adapters.auth import actor_from_token
+    from app.repositories.actors import ensure_actor
+    from app.repositories.database import database
+    from app.services.usage import charge
+
+    client, headers, _, url, *_ = flow
+    actor = asyncio.run(actor_from_token(headers["Authorization"]))
+
+    async def consume():
+        async with database() as conn:
+            await ensure_actor(conn, actor)
+            dates = []
+            for value in (
+                datetime(2026, 1, 1, 23, 59, 59, tzinfo=ZoneInfo("Asia/Seoul")),
+                datetime(2026, 1, 2, 0, 0, tzinfo=ZoneInfo("Asia/Seoul")),
+            ):
+                dates.append(await charge(conn, actor, "CHAT", now=value))
+            return dates
+
+    dates = asyncio.run(consume())
+    assert dates[0] != dates[1], "AC-T12-KSTDATE"
+
+
+def test_key_payload_conflict_chat(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    headers = {**headers, "Idempotency-Key": str(uuid4())}
+    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    response = client.post(path, json={"text": "first"}, headers=headers)
+    assert "event: done" in response.text
+    replay = client.post(path, json={"text": "first"}, headers=headers)
+    assert replay.status_code == 200, "AC-T13-REPLAY"
+    assert replay.json()["data"]["chatRequest"]["status"] == "COMPLETED"
+    conflict = client.post(path, json={"text": "different"}, headers=headers)
+    assert conflict.status_code == 409, "AC-T13-PROTECTED"
+    assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
+
+
+def test_genre_two_is_rejected(flow):
+    client, headers, *_ = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES[:2]},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 400, "AC-T11-MINIMUM"
+
+
+def test_documented_api_paths(flow):
+    client, headers, *_ = flow
+    response = client.get("/api/chat/v1/conversations", headers=headers)
+    assert response.status_code == 200, "AC-T29-PROTECTED"
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/api/chat/v1/personas/{persona_id}/chat-requests" in paths
+    assert "/api/chat/v1/users/me/activity" not in paths
+
+
+def test_zero_recommendation_is_a_result(flow):
+    client, headers, _, _, result, _ = flow
+    persona = create_custom(flow)
+    result["recommendations"] = []
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "zero"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: result" in response.text, "AC-T19-ZERO"
+    assert "event: done" in response.text
+
+
+def test_text_length_boundary(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    response = client.post(
+        path, json={"text": "가" * 2000}, headers={**headers, "Idempotency-Key": str(uuid4())}
+    )
+    assert response.status_code == 200, "AC-T15-LENGTH"
+    assert "event: done" in response.text
+    response = client.post(
+        path, json={"text": "가" * 2001}, headers={**headers, "Idempotency-Key": str(uuid4())}
+    )
+    assert response.status_code == 400
+
+
+def test_recent_conversation_order(flow):
+    import jwt
+
+    client, headers, token, url, *_ = flow
+    persona = create_custom(flow)
+    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    old = "00000000-0000-7000-8000-000000000099"
+    newer = "ffffffff-ffff-7fff-8fff-ffffffffffff"
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,updated_at) VALUES (%s,%s,%s,CURRENT_TIMESTAMP)",
+            (old, actor, persona),
+        )
+        conn.execute(
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,updated_at) VALUES (%s,%s,%s,CURRENT_TIMESTAMP-interval '1 day')",
+            (newer, actor, SYSTEM),
+        )
+    response = client.get("/api/chat/v1/conversations?limit=1", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["data"]["items"][0]["conversationId"] == old, "AC-T14-RECENT"
+    cursor = response.json()["data"]["nextCursor"]
+    page = client.get("/api/chat/v1/conversations", params={"cursor": cursor, "limit": 1}, headers=headers)
+    assert page.json()["data"]["items"][0]["conversationId"] == newer

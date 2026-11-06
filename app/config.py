@@ -14,6 +14,15 @@ class Settings(BaseSettings):
     )
 
     service_name: str = "ureka-chat"
+    database_url: str = ""
+    auth_contract_mode: str = "disabled"
+    jwt_public_key: str = ""
+    jwt_public_key_file: str = ""
+    jwt_issuer: str = "ureka-local"
+    jwt_audience: str = "ureka-chat"
+    internal_token: str = ""
+    recommend_base_url: str = "http://recommend:8080"
+    content_base_url: str = "http://content:8080"
 
 
 @lru_cache

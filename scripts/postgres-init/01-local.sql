@@ -1,0 +1,1 @@
+CREATE DATABASE ureka_chat_local_test;
