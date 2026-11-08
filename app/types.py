@@ -26,6 +26,8 @@ class ProviderInput(TypedDict):
 
 
 class InputSnapshot(TypedDict):
+    conditionOverrides: NotRequired[JsonObject]
+    requestKind: NotRequired[str]
     contextMessageIds: list[str]
     providerInput: ProviderInput
     idempotencyId: NotRequired[str]

@@ -101,7 +101,7 @@ async def run_once(app: FastAPI) -> bool:
     trace_token = current_request_id.set(job["snapshot"]["providerInput"]["requestId"])
     try:
         async with asyncio.timeout(remaining):
-            result, cards = await resolve_result(app, job["snapshot"])
+            result, cards = await resolve_result(app, job["snapshot"], job["deadline"], job["actor"])
             async with database() as conn:
                 await ensure_actor(conn, job["actor"])
                 row = (
@@ -146,7 +146,13 @@ async def run_once(app: FastAPI) -> bool:
                         "conversation": job["conversation"],
                         "sequence": sequence,
                         "content": result["replyText"],
-                        "payload": json.dumps({"recommendation": recommendation}),
+                        "payload": json.dumps(
+                            {
+                                "recommendation": recommendation,
+                                "executionVersions": result.get("executionVersions", {}),
+                                "effectiveConditions": result.get("effectiveConditions", {}),
+                            }
+                        ),
                     },
                 )
                 await conn.execute(
@@ -198,7 +204,7 @@ async def maintenance() -> None:
                 await conn.execute(
                     text(
                         "UPDATE chat.recommendation_runs SET status='FAILED',completed_at=CURRENT_TIMESTAMP "
-                        "WHERE status='PROCESSING' AND chat_request_id IS NULL AND created_at<CURRENT_TIMESTAMP-interval '10 seconds' "
+                        "WHERE status='PROCESSING' AND chat_request_id IS NULL AND created_at<CURRENT_TIMESTAMP-interval '15 seconds' "
                         "RETURNING input_snapshot"
                     )
                 )

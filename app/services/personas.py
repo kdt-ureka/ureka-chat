@@ -1,19 +1,21 @@
+import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.adapters.ai import PersonaProfile, generate
 from app.adapters.auth import Actor, require_member
-from app.adapters.providers import call_provider, validate_preferences
+from app.adapters.providers import validate_preferences
 from app.errors import DomainError, not_found
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.schemas.personas import PreferenceEdit, Preferences
 from app.services.idempotency import begin_key, finish_key
-from app.tracing import request_id
 from app.types import JsonObject
 
 
@@ -69,6 +71,16 @@ async def list_personas(actor: Actor) -> JsonObject:
 async def create_persona(
     app: FastAPI, actor: Actor, body: Preferences, key: str | None
 ) -> tuple[JsonObject, int]:
+    try:
+        async with asyncio.timeout(15):
+            return await _create_persona(app, actor, body, key)
+    except TimeoutError:
+        raise DomainError(504, "AI_TIMEOUT", "") from None
+
+
+async def _create_persona(
+    app: FastAPI, actor: Actor, body: Preferences, key: str | None
+) -> tuple[JsonObject, int]:
     require_member(actor)
     async with database() as conn:
         await ensure_actor(conn, actor)
@@ -83,12 +95,12 @@ async def create_persona(
         )
         if exists:
             raise DomainError(409, "PERSONA_CUSTOM_EXISTS", "이미 커스텀 페르소나가 있습니다")
-        profile = await call_provider(
+        profile = await generate(
             app,
-            "recommend",
-            "POST",
-            "/internal/v1/persona-profiles",
-            body={"requestId": request_id(), "preferences": body.model_dump()},
+            "persona",
+            {"preferences": body.model_dump()},
+            PersonaProfile,
+            datetime.now(timezone.utc) + timedelta(seconds=15),
         )
         if (
             any(

@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -29,6 +30,8 @@ def api(monkeypatch, isolated_database):
     monkeypatch.setenv("AUTH_CONTRACT_MODE", "local-fixture")
     monkeypatch.setenv("JWT_PUBLIC_KEY", public)
     monkeypatch.setenv("INTERNAL_TOKEN", "local-test-token")
+    monkeypatch.setenv("AI_MODE", "local-fixture")
+    monkeypatch.setenv("AI_API_KEY", "synthetic-only")
     get_settings.cache_clear()
     url = os.environ["TEST_DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:")
     with psycopg.connect(url) as conn:
@@ -61,6 +64,32 @@ def api(monkeypatch, isolated_database):
         return httpx.Response(503)
 
     app.state.provider_transport = httpx.MockTransport(provider)
+
+    def ai(request):
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "name": "Guide",
+                                            "description": "test",
+                                            "personaInstructions": "test",
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    app.state.ai_transport = httpx.MockTransport(ai)
     actor, user = str(uuid4()), str(uuid4())
 
     def token(kind="MEMBER", **overrides):
@@ -81,6 +110,8 @@ def api(monkeypatch, isolated_database):
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, {"Authorization": "Bearer " + token()}, token, url
     del app.state.provider_transport
+    if hasattr(app.state, "ai_transport"):
+        del app.state.ai_transport
     get_settings.cache_clear()
 
 

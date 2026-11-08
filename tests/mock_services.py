@@ -1,5 +1,6 @@
 """Explicit synthetic HTTP provider for local Docker development, not a production service."""
 
+import json
 import threading
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -38,27 +39,50 @@ def catalogs():
     }
 
 
-@app.post("/internal/v1/persona-profiles", dependencies=[Depends(auth)])
-def persona(body: dict):
-    return {"name": "로컬 가이드", "description": "모의 응답입니다", "personaInstructions": "local fixture"}
+@app.post("/v1beta/models/{model}:generateContent")
+def ai(model: str, body: dict, x_goog_api_key: str = Header()):
+    if x_goog_api_key != "local-fixture-ai-only":
+        raise HTTPException(status_code=401)
+    stage = body["systemInstruction"]["parts"][0]["text"].splitlines()[0]
+    data = json.loads(body["contents"][0]["parts"][0]["text"])
+    if stage == "persona-v1":
+        value = {"name": "로컬 가이드", "description": "모의 응답", "personaInstructions": "local fixture"}
+    elif stage == "interpret-v1":
+        value = {
+            "intent": "CHAT" if data["text"] in {"안녕", "hello"} else "RAG",
+            "query": data["text"],
+            "conditions": {},
+        }
+    else:
+        cards = data.get("cards")
+        value = {
+            "replyText": "로컬 모의 답변입니다",
+            "recommendations": None
+            if cards is None
+            else [{"contentId": c["content"]["contentId"], "reason": "합성 추천 이유"} for c in cards],
+        }
+    return {"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
 
 
 @app.post("/internal/v1/recommendations", dependencies=[Depends(auth)])
 def recommendations(body: dict):
-    if body.get("text") == "disconnect-fixture":
+    if body.get("query") == "disconnect-fixture":
         entered.clear()
         released.clear()
         entered.set()
         if not released.wait(5):
             raise HTTPException(status_code=503)
     excluded = body.get("excludedContentIds", [])
-    picks = [] if CONTENT in excluded else [{"contentId": CONTENT, "reason": "합성 데이터 추천"}]
+    picks = [] if CONTENT in excluded else [{"contentId": CONTENT, "evidence": ["합성 검색 근거"]}]
     return {
-        "responseType": "RECOMMEND",
-        "replyText": "로컬 모의 추천입니다",
-        "recommendations": picks,
-        "promptVersion": "fixture-v1",
-        "modelVersion": "mock",
+        "contractVersion": "recommend-search-v2",
+        "candidates": picks,
+        "metadata": {
+            "resultCount": len(picks),
+            "mappingVersion": "fixture",
+            "policyVersion": "fixture",
+            "embeddingProfile": {},
+        },
     }
 
 
@@ -102,3 +126,10 @@ def fixture_entered():
 def fixture_release():
     released.set()
     return {"released": True}
+
+
+@app.post("/fixture/reset", dependencies=[Depends(auth)])
+def fixture_reset():
+    entered.clear()
+    released.clear()
+    return {"reset": True}

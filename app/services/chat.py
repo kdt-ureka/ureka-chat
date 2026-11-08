@@ -76,7 +76,7 @@ async def accept_chat(
         await conn.execute(
             text(
                 "INSERT INTO chat.chat_requests(chat_request_id,actor_id,conversation_id,persona_id,user_message_id,input_snapshot,usage_date,processing_deadline_at) "
-                "VALUES (:id,:actor,:conversation,:persona,:message,CAST(:snapshot AS jsonb),:date,CURRENT_TIMESTAMP+interval '10 seconds')"
+                "VALUES (:id,:actor,:conversation,:persona,:message,CAST(:snapshot AS jsonb),:date,CURRENT_TIMESTAMP+interval '15 seconds')"
             ),
             {
                 "id": request,

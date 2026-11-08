@@ -76,6 +76,7 @@ def main():
         with httpx.Client(
             base_url="http://providers:8080", headers={"X-Internal-Token": "local-fixture-internal-only"}
         ) as provider:
+            provider.post("/fixture/reset").raise_for_status()
             accepted = None
             with client.stream(
                 "POST",
@@ -97,10 +98,14 @@ def main():
             path = "/api/chat/v1/chat-requests/" + accepted["chatRequestId"]
             assert client.get(path).json()["data"]["chatRequest"]["status"] == "PROCESSING"
             provider.post("/fixture/release").raise_for_status()
-            for _ in range(100):
-                if client.get(path).json()["data"]["chatRequest"]["status"] == "COMPLETED":
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                state = client.get(path).json()["data"]["chatRequest"]
+                if state["status"] == "COMPLETED":
                     break
-                time.sleep(0.01)
+                if state["status"] == "FAILED":
+                    raise RuntimeError("Disconnected task failed: " + state["error"]["code"])
+                time.sleep(0.02)
             else:
                 raise RuntimeError("Disconnected accepted task did not complete")
         cleanup = client.put(

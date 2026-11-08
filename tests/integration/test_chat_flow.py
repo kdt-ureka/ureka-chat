@@ -30,7 +30,24 @@ def flow(api):
     def transport(request):
         if request.url.path == "/internal/v1/recommendations":
             calls.append(json.loads(request.content))
-            return httpx.Response(200, json=result)
+            if "recommendations" not in result:
+                return httpx.Response(200, json={})
+            return httpx.Response(
+                200,
+                json={
+                    "contractVersion": "recommend-search-v2",
+                    "candidates": [
+                        {"contentId": x["contentId"], "evidence": [x["reason"]]}
+                        for x in (result["recommendations"] or [])
+                    ],
+                    "metadata": {
+                        "resultCount": len(result["recommendations"] or []),
+                        "mappingVersion": "fixture",
+                        "policyVersion": "fixture",
+                        "embeddingProfile": {},
+                    },
+                },
+            )
         if request.url.path == "/internal/v1/contents":
             return httpx.Response(
                 200,
@@ -59,6 +76,35 @@ def flow(api):
         return original.handle_request(request)
 
     app.state.provider_transport = httpx.MockTransport(transport)
+    original_ai = app.state.ai_transport
+    app.state.test_ai_calls = []
+
+    def ai(request):
+        payload = json.loads(request.content)
+        stage = payload["systemInstruction"]["parts"][0]["text"].splitlines()[0]
+        app.state.test_ai_calls.append(payload)
+        data = json.loads(payload["contents"][0]["parts"][0]["text"])
+        if stage == "persona-v1":
+            return original_ai.handle_request(request)
+        if stage == "interpret-v1":
+            value = {
+                "intent": "CHAT" if result.get("recommendations", []) is None else "RAG",
+                "query": data["text"],
+                "conditions": {},
+            }
+        else:
+            cards = data.get("cards")
+            reasons = (
+                None
+                if cards is None
+                else [{"contentId": x["content"]["contentId"], "reason": "취향에 맞아요"} for x in cards]
+            )
+            value = {"replyText": result["replyText"], "recommendations": reasons}
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    app.state.ai_transport = httpx.MockTransport(ai)
     stop = threading.Event()
 
     def worker_loop():
@@ -73,6 +119,7 @@ def flow(api):
     stop.set()
     thread.join(timeout=3)
     app.state.provider_transport = original
+    app.state.ai_transport = original_ai
 
 
 def create_custom(flow):
@@ -276,9 +323,12 @@ def test_context_twenty_completed_messages(flow):
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text
-    assert [m["text"] for m in calls[-1]["conversationMessages"]] == [str(x) for x in range(4, 24)], (
-        "AC-T16-PROTECTED"
-    )
+    assert [
+        m["text"]
+        for m in json.loads(app.state.test_ai_calls[-2]["contents"][0]["parts"][0]["text"])[
+            "conversationMessages"
+        ]
+    ] == [str(x) for x in range(4, 24)], "AC-T16-PROTECTED"
     edited = client.patch(
         f"/api/chat/v1/personas/{persona}",
         json={"preferences": {"genreIds": GENRES[::-1], "ottProviderIds": []}},
@@ -435,19 +485,36 @@ def test_cleanup_while_worker_waits(api):
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
     asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
     entered, released = threading.Event(), threading.Event()
-    original = app.state.provider_transport
+    original = app.state.ai_transport
 
     def delayed(request):
-        if request.url.path == "/internal/v1/recommendations":
+        if True:
             entered.set()
             if not released.wait(3):
                 raise RuntimeError("test synchronization timeout")
             return httpx.Response(
-                200, json={"responseType": "CHAT", "replyText": "late", "recommendations": None}
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {"intent": "CHAT", "query": "", "conditions": {}}
+                                            if "interpret-v1" in request.content.decode()
+                                            else {"replyText": "late", "recommendations": None}
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
             )
         return original.handle_request(request)
 
-    app.state.provider_transport = httpx.MockTransport(delayed)
+    app.state.ai_transport = httpx.MockTransport(delayed)
     thread = threading.Thread(target=lambda: asyncio.run(run_once(app)))
     thread.start()
     try:
@@ -464,7 +531,7 @@ def test_cleanup_while_worker_waits(api):
     finally:
         released.set()
         thread.join(timeout=4)
-        app.state.provider_transport = original
+        app.state.ai_transport = original
     assert not thread.is_alive()
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM chat.messages").fetchone()[0] == 0, "AC-T26-LATEWRITE"

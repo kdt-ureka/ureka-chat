@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from sqlalchemy import text
@@ -53,6 +53,7 @@ async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | Non
             body=body.model_dump(exclude_unset=True),
             previous=body.previousRecommendationId,
         )
+        snap["requestKind"] = "GENRE"
         snap["idempotencyId"] = identity
         selected = snap["providerInput"]["preferences"].get("ottProviderIds", [])
         snap["selectedOttProviderIds"] = selected
@@ -66,8 +67,8 @@ async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | Non
             {"id": run, "actor": actor.actor_id, "persona": body.personaId, "snapshot": json.dumps(snap)},
         )
     try:
-        async with asyncio.timeout(max(0.001, 10 - (datetime.now(timezone.utc) - started).total_seconds())):
-            result, cards = await resolve_result(app, snap)
+        async with asyncio.timeout(max(0.001, 15 - (datetime.now(timezone.utc) - started).total_seconds())):
+            result, cards = await resolve_result(app, snap, started + timedelta(seconds=15), actor)
             if cards is None:
                 raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "추천 결과를 불러올 수 없습니다")
             async with database() as conn:

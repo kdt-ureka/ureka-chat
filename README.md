@@ -62,10 +62,10 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 - API-CHAT-011~013: 소유자 대화 목록·대화·메시지 페이지 조회.
 - API-CHAT-014~016: 회원 커스텀 채팅 SSE, 상태 복구, 한도 조회. 시스템 자유 채팅은 후속 Should.
 - 내부 subject-cleanups: 탈퇴/비회원 만료 삭제, 중복 처리, 늦은 작업 차단. 차단 기록은 안전한 제거 조건이 확정되기 전 삭제하지 않습니다.
-- 접수와 차감은 원자적이며 접수 후 실패해도 차감합니다. PostgreSQL worker lease와 10초 기한을 사용하며 HTTP 연결 종료가 작업을 취소하지 않습니다.
+- 접수와 차감은 원자적이며 접수 후 실패해도 차감합니다. PostgreSQL worker lease와 전체 15초 기한을 사용하며 HTTP 연결 종료가 작업을 취소하지 않습니다.
 - `/healthz`는 생존, `/readyz`는 DB 연결, `/internal/v1/metrics`는 내부 토큰으로 보호한 로컬 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
 
-이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 Gemini/RAG 호출과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·이름 변경·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. 성인 여부로 추가 노출 필터를 적용하지 않습니다.
+이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 recommend RAG 검색 연동과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·이름 변경·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. 성인 여부로 추가 노출 필터를 적용하지 않습니다.
 
 ## 응답·후속 요청 계약
 
@@ -102,4 +102,36 @@ python -m app.worker
 
 `pyproject.toml`이 선언 기준이고 requirements 두 파일은 기존 `Dockerfile.tools`와 `scripts/lock-dependencies.sh`로 Linux/Python 3.12에서 생성합니다. 해시는 손으로 수정하지 않습니다. runtime 이미지는 비root로 실행하며 테스트 도구·fixture·개인키를 포함하지 않습니다.
 
-코드 변경은 이슈·작업 브랜치·PR과 승인 절차를 거칩니다. main 병합은 prod 배포가 아닙니다. 실제 auth/content/recommend 연동, 운영 seed, 러닝타임 검색 계약, GitOps·모니터링 대시보드/알람 연결은 후속 인계 대상으로 남아 있습니다.
+코드 변경은 이슈·작업 브랜치·PR과 승인 절차를 거칩니다. main 병합은 prod 배포가 아닙니다. 실제 auth/content/recommend 연동 검증, 운영 seed, 러닝타임 검색 계약, GitOps·모니터링 대시보드/알람 연결은 후속 인계 대상으로 남아 있습니다.
+
+
+## chat AI 오케스트레이션 (docs PR #18 기준)
+
+설계 변경: [ureka-docs PR #18](https://github.com/kdt-ureka/ureka-docs/pull/18). docs 승인과 별개로 사용자 지시에 따라 병행 구현했으며, recommend 저장소는 변경하지 않았습니다.
+
+- 일반 대화: chat 해석AI → chat 답변AI. recommend를 호출하지 않습니다.
+- 추천 대화: chat 해석AI → recommend 검색 후보 → content 상세 → chat 답변AI.
+- 장르 추천: 의도가 명시돼 해석AI를 생략합니다. 페르소나 생성도 chat AI가 담당합니다.
+- recommend는 `recommend-search-v2` 계약의 candidates/evidence/metadata를 반환해야 합니다. 구 replyText/responseType 응답은 거절합니다. 실제 recommend가 새 계약을 지원하기 전까지 실제 검색 통합은 완료되지 않은 상태입니다.
+- 후보 밖의 ID·중복·빈 답변을 거절하며 링크·상세는 content에서 조회한 값만 사용합니다. 완성 답변을 검증·저장한 뒤 SSE로 보내며 토큰 스트리밍을 구현한 것으로 표시하지 않습니다.
+- 접수 후 전체15초 안에서 처리합니다. 외부 AI 실패만 기본 최대3회 시도하며 AI_MAX_ATTEMPTS를 명시적으로4로 설정하면 최대4회입니다. 최초 시도를 포함하고 성공 즉시 종료합니다. DB·recommend HTTP 전체를 이 횟수로 재시도하지 않습니다. SDK 없이 HTTPX를 사용해 숨은 SDK 재시도를 피합니다.
+
+기본 Compose는 **해석·답변·페르소나 AI와 recommend 검색 모두 모의 서버**를 사용합니다. 실제 AI 키나 외부 유료 호출 없이 테스트할 수 있습니다. `안녕`은 일반 대화 모의 경로이며 그 밖의 문장은 추천 모의 경로입니다.
+
+실제 chat AI를 사용하려면 저장소 `.env` 또는 환경에 AI_API_KEY를 넣고 명시적으로 다음 override를 적용합니다. 키를 커밋하거나 프론트에 전달하지 않습니다.
+
+```sh
+docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
+```
+
+이때 **chat의 Gemini 호출만 실제로 전환**됩니다. 검색 후보는 여전히 모의 recommend입니다. 실제 검색까지 연결하려면 후속 recommend 구현과 주소 설정이 필요합니다. 실제 키를 제공받지 않아 유료 AI 호출·모델 접근 권한·실제 출력 품질은 검증하지 않았습니다.
+
+| 설정 | 기본/의미 |
+|---|---|
+| AI_MODE | 일반 실행 disabled, 기본 Compose local-fixture, 실제 override gemini |
+| AI_API_KEY | 기본 없음, SecretStr로 처리. 실제 키는 환경/secret 주입 |
+| AI_BASE_URL | 실제 Gemini 공식 호스트. local-fixture에서만 모의 서버 주소 허용 |
+| AI_INTERPRET_MODEL / AI_ANSWER_MODEL / AI_PERSONA_MODEL | 문서 기준 gemini-3.1-flash-lite, 각각 변경 가능 |
+| AI_MAX_ATTEMPTS | 기본3, 최초 포함1~4 |
+
+프롬프트는 app/prompts의 버전 파일로 관리합니다. 실행 모델·프롬프트·시도 횟수와 검색 버전을 저장하고 입력 snapshot은 사후 수정하지 않습니다. 외부 REST 형식은 [Gemini generateContent 공식 명세](https://ai.google.dev/api/generate-content?hl=en)를 기준으로 합니다.

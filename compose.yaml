@@ -62,6 +62,9 @@ services:
     image: ureka-chat-dev:test
     environment: &app-env
       DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_local_test
+      AI_MODE: local-fixture
+      AI_API_KEY: local-fixture-ai-only
+      AI_BASE_URL: http://providers:8080
       AUTH_CONTRACT_MODE: local-fixture
       JWT_PUBLIC_KEY_FILE: /fixtures-public/public.pem
       INTERNAL_TOKEN: local-fixture-internal-only

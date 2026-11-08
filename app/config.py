@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +13,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    ai_mode: str = "disabled"
+    ai_api_key: SecretStr = SecretStr("")
+    ai_base_url: str = "https://generativelanguage.googleapis.com"
+    ai_interpret_model: str = "gemini-3.1-flash-lite"
+    ai_answer_model: str = "gemini-3.1-flash-lite"
+    ai_persona_model: str = "gemini-3.1-flash-lite"
+    ai_max_attempts: int = Field(default=3, ge=1, le=4)
 
     service_name: str = "ureka-chat"
     database_url: str = ""

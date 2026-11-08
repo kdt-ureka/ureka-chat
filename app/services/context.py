@@ -70,15 +70,17 @@ async def snapshot(
     last_input = await conn.scalar(
         text(
             "SELECT input_snapshot FROM ("
-            "SELECT input_snapshot,completed_at,chat_request_id AS identity FROM chat.chat_requests "
-            "WHERE actor_id=:actor AND persona_id=:persona AND status='COMPLETED' UNION ALL "
-            "SELECT input_snapshot,completed_at,run_id AS identity FROM chat.recommendation_runs "
+            "SELECT r.input_snapshot || jsonb_build_object('effectiveConditions',m.payload->'effectiveConditions') AS input_snapshot,r.completed_at,r.chat_request_id AS identity FROM chat.chat_requests r LEFT JOIN chat.messages m ON m.message_id=r.assistant_message_id "
+            "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' UNION ALL "
+            "SELECT input_snapshot || jsonb_build_object('effectiveConditions',execution_versions->'effectiveConditions'),completed_at,run_id AS identity FROM chat.recommendation_runs "
             "WHERE actor_id=:actor AND persona_id=:persona AND status='COMPLETED') q "
             "ORDER BY completed_at DESC,identity DESC LIMIT 1"
         ),
         {"actor": actor.actor_id, "persona": persona["persona_id"]},
     )
-    prior_conditions = (last_input or {}).get("providerInput", {}).get("conditions", {})
+    prior_conditions = (last_input or {}).get("effectiveConditions") or (last_input or {}).get(
+        "providerInput", {}
+    ).get("conditions", {})
     preferences = deepcopy(persona["definition"].get("preferences", {}))
     if "genreIds" in body:
         preferences = {**preferences, "genreIds": body["genreIds"]}
@@ -98,6 +100,7 @@ async def snapshot(
         ]
     return {
         "contextMessageIds": refs,
+        "conditionOverrides": {**body.get("conditions", {}), **body.get("finalOverrides", {})},
         "providerInput": {
             "requestId": request_id(),
             "personaType": persona["kind"].lower(),
