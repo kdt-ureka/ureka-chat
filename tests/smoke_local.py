@@ -17,14 +17,13 @@ def main():
     now = datetime.now(timezone.utc)
     token = jwt.encode(
         {
-            "sub": actor,
-            "actorId": actor,
-            "userId": user,
-            "kind": "MEMBER",
+            "sub": user,
+            "actor_id": actor,
+            "fid": str(uuid4()),
+            "typ": "access",
             "iat": now,
             "exp": now + timedelta(minutes=15),
-            "iss": "ureka-local",
-            "aud": "ureka-chat",
+            "iss": "ureka-auth",
         },
         Path("/fixtures/private.pem").read_text(),
         algorithm="RS256",
@@ -110,7 +109,7 @@ def main():
                 raise RuntimeError("Disconnected accepted task did not complete")
         cleanup = client.put(
             "/internal/v1/subject-cleanups/" + str(uuid4()),
-            json={"subjectKind": "MEMBER", "subjectId": user},
+            json={"subjectKind": "MEMBER", "subjectId": user, "actorId": actor},
             headers={"X-Internal-Token": "local-fixture-internal-only"},
         )
         assert cleanup.status_code == 204

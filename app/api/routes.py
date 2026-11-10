@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from app.adapters.auth import Actor, actor_from_token
 from app.config import get_settings
@@ -59,6 +59,13 @@ class Cleanup(BaseModel):
     model_config = ConfigDict(extra="forbid")
     subjectKind: Literal["MEMBER", "GUEST"]
     subjectId: UUID
+    actorId: UUID
+
+    @model_validator(mode="after")
+    def validate_guest_actor(self) -> "Cleanup":
+        if self.subjectKind == "GUEST" and self.subjectId != self.actorId:
+            raise ValueError("guest subjectId must equal actorId")
+        return self
 
 
 async def internal_auth(x_internal_token: Annotated[str | None, Header()] = None) -> None:

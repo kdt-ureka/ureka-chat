@@ -77,7 +77,7 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 
 ## 인증과 환경 변수
 
-기본 `AUTH_CONTRACT_MODE=disabled`에서는 운영 인증 계약을 임의로 추측하지 않고 인증 요청을 거부합니다. `local-fixture` 모드만 테스트 claim(`sub`, `actorId`, `kind`, 회원 `userId`, `iat`, `exp`, `iss`, `aud`)을 RS256으로 검증합니다. 실제 인증 서비스 claim·키 회전·폐기 조회는 auth 담당의 계약 확정 후 adapter를 교체해야 합니다. 내부 인증은 문서의 X-Internal-Token 기준이며 NetworkPolicy 검증 전 임의 제거하지 않습니다.
+기본 `AUTH_CONTRACT_MODE=disabled`에서는 인증 요청을 거부합니다. `local-fixture`에서는 [JWT·actor 계약 초안](https://github.com/kdt-ureka/ureka-docs/pull/28)의 RS256·`iss=ureka-auth`와 `sub`, `actor_id`, `typ`, 회원 `fid`, `iat`, `exp`를 검증합니다. 회원은 `sub=user_id`, 비회원은 `sub=actor_id`이며, `actor_id`가 없는 기존 guest 토큰만 `sub`로 보완합니다. `aud`는 요구하거나 검사하지 않습니다. 잘못된 토큰은 401, 유효한 guest의 회원 전용 기능 접근은 403입니다. 탈퇴 정리 요청은 `actorId`가 필수이며 guest는 `subjectId`와 같아야 합니다. 회원 데이터 삭제·재접근 차단은 기존 `user_id` 기준을 유지합니다. **현재 모드는 로컬 계약 검증용이며, 운영 인증 활성화와 키 회전 연동은 아직 검증하지 않았습니다.** 내부 인증은 기존 X-Internal-Token 기준을 유지합니다.
 
 | 변수 | 용도 |
 |---|---|
@@ -85,7 +85,7 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 | TEST_DATABASE_URL | 명시적 테스트 DB URL, 회귀 테스트 데이터 초기화 대상 |
 | AUTH_CONTRACT_MODE | 기본 disabled, 로컬 합성 테스트는 local-fixture |
 | JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | 테스트 RS256 공개키 PEM 또는 파일 |
-| JWT_ISSUER / JWT_AUDIENCE | 로컬 기본 ureka-local / ureka-chat |
+| JWT_ISSUER | 기본 ureka-auth (JWT_AUDIENCE는 사용하지 않음) |
 | INTERNAL_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
 | RECOMMEND_BASE_URL / CONTENT_BASE_URL | 외부 서비스 주소, 로컬에서는 모의 provider |
 

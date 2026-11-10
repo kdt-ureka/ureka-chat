@@ -94,16 +94,15 @@ def api(monkeypatch, isolated_database):
 
     def token(kind="MEMBER", **overrides):
         claims = {
-            "sub": actor,
-            "actorId": actor,
-            "kind": kind,
+            "sub": user if kind == "MEMBER" else actor,
+            "actor_id": actor,
+            "typ": "access" if kind == "MEMBER" else "guest",
             "exp": datetime.now(timezone.utc) + timedelta(minutes=15),
             "iat": datetime.now(timezone.utc),
-            "iss": "ureka-local",
-            "aud": "ureka-chat",
+            "iss": "ureka-auth",
         }
         if kind == "MEMBER":
-            claims["userId"] = user
+            claims["fid"] = str(uuid4())
         claims.update(overrides)
         return jwt.encode(claims, key, algorithm="RS256")
 
@@ -195,9 +194,28 @@ def test_internal_requires_token(api):
     client, _, _, _ = api
     response = client.put(
         "/internal/v1/subject-cleanups/" + str(uuid4()),
-        json={"subjectKind": "MEMBER", "subjectId": str(uuid4())},
+        json={"subjectKind": "MEMBER", "subjectId": str(uuid4()), "actorId": str(uuid4())},
     )
     assert response.status_code == 401, "AC-T04-PROTECTED"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"subjectKind": "MEMBER", "subjectId": str(uuid4())},
+        {"subjectKind": "MEMBER", "subjectId": str(uuid4()), "actorId": "invalid"},
+        {"subjectKind": "GUEST", "subjectId": str(uuid4()), "actorId": str(uuid4())},
+    ],
+)
+def test_invalid_cleanup_actor_returns400(api, body):
+    client, _, _, _ = api
+    response = client.put(
+        "/internal/v1/subject-cleanups/" + str(uuid4()),
+        json=body,
+        headers={"X-Internal-Token": "local-test-token"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
 
 
 def test_malformed_path_is_404(api):

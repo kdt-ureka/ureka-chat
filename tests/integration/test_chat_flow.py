@@ -243,7 +243,7 @@ def test_cleanup_fence(flow):
     for _ in range(2):
         response = client.put(
             path,
-            json={"subjectKind": "MEMBER", "subjectId": claims["userId"]},
+            json={"subjectKind": "MEMBER", "subjectId": claims["sub"], "actorId": claims["actor_id"]},
             headers={"X-Internal-Token": "local-test-token"},
         )
         assert response.status_code == 204, "AC-T26-PROTECTED"
@@ -305,7 +305,7 @@ def test_context_twenty_completed_messages(flow):
     persona = create_custom(flow)
     import jwt
 
-    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    actor = jwt.decode(token(), options={"verify_signature": False})["actor_id"]
     conversation = str(uuid4())
     with psycopg.connect(url) as conn:
         conn.execute(
@@ -352,7 +352,7 @@ def test_atomic_last_quota(flow):
 
     client, headers, token, url, *_ = flow
     client.get("/api/chat/v1/message-quota", headers=headers)
-    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    actor = jwt.decode(token(), options={"verify_signature": False})["actor_id"]
     with psycopg.connect(url) as conn:
         conn.execute(
             "INSERT INTO chat.daily_message_usage(actor_id,usage_date,usage_kind,daily_limit,used_count) VALUES (%s,%s,'GENRE_RECOMMENDATION',10,9)",
@@ -457,7 +457,7 @@ def test_history_pagination_and_ownership(flow):
         == 400
     )
     other = str(uuid4())
-    other_headers = {"Authorization": "Bearer " + token(sub=other, actorId=other, userId=str(uuid4()))}
+    other_headers = {"Authorization": "Bearer " + token(sub=str(uuid4()), actor_id=other)}
     assert (
         client.get(f"/api/chat/v1/conversations/{conversation}/messages", headers=other_headers).status_code
         == 404
@@ -519,11 +519,11 @@ def test_cleanup_while_worker_waits(api):
     thread.start()
     try:
         assert entered.wait(2)
-        user = jwt.decode(token(), options={"verify_signature": False})["userId"]
+        user = jwt.decode(token(), options={"verify_signature": False})["sub"]
         assert (
             client.put(
                 "/internal/v1/subject-cleanups/" + str(uuid4()),
-                json={"subjectKind": "MEMBER", "subjectId": user},
+                json={"subjectKind": "MEMBER", "subjectId": user, "actorId": actor.actor_id},
                 headers={"X-Internal-Token": "local-test-token"},
             ).status_code
             == 204
@@ -661,7 +661,7 @@ def test_recent_conversation_order(flow):
 
     client, headers, token, url, *_ = flow
     persona = create_custom(flow)
-    actor = jwt.decode(token(), options={"verify_signature": False})["actorId"]
+    actor = jwt.decode(token(), options={"verify_signature": False})["actor_id"]
     old = "00000000-0000-7000-8000-000000000099"
     newer = "ffffffff-ffff-7fff-8fff-ffffffffffff"
     with psycopg.connect(url) as conn:
