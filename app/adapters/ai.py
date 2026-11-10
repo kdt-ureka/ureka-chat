@@ -11,10 +11,10 @@ import httpx
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app import llm_metrics
 from app.config import get_settings
 from app.errors import DomainError
 from app.schemas.chat import Conditions
-from app.tracing import request_id
 from app.types import JsonObject
 
 logger = logging.getLogger(__name__)
@@ -53,8 +53,8 @@ def remaining(deadline: datetime) -> float:
     return seconds
 
 
-async def generate(
-    app: FastAPI, stage: str, data: JsonObject, schema: type[BaseModel], deadline: datetime
+async def _generate(
+    app: FastAPI, stage: str, data: JsonObject, schema: type[BaseModel], deadline: datetime, stats: dict
 ) -> JsonObject:
     settings = get_settings()
     if settings.ai_mode not in {"gemini", "local-fixture"} or not settings.ai_api_key.get_secret_value():
@@ -68,11 +68,12 @@ async def generate(
     async with httpx.AsyncClient(
         base_url=settings.ai_base_url,
         transport=getattr(app.state, "ai_transport", None),
-        headers={"x-goog-api-key": settings.ai_api_key.get_secret_value(), "X-Request-Id": request_id()},
+        headers={"x-goog-api-key": settings.ai_api_key.get_secret_value()},
     ) as client:
         for attempt in range(1, settings.ai_max_attempts + 1):
             try:
                 async with asyncio.timeout(remaining(deadline)):
+                    stats["attempts"] += 1
                     response = await client.post(
                         f"/v1beta/models/{model}:generateContent",
                         json={
@@ -91,6 +92,12 @@ async def generate(
                     attempt,
                     response.status_code,
                 )
+                try:
+                    raw_usage = response.json()
+                except (ValueError, RecursionError):
+                    raw_usage = None
+                if isinstance(raw_usage, dict):
+                    llm_metrics.add_usage(stats["usage"], raw_usage.get("usageMetadata"))
                 if response.status_code in {429, 500, 502, 503, 504}:
                     last = DomainError(503, "AI_UNAVAILABLE", "")
                     continue
@@ -123,3 +130,22 @@ async def generate(
                 last = DomainError(502, "AI_UPSTREAM_ERROR", "")
         remaining(deadline)
         raise last
+
+
+async def generate(
+    app: FastAPI, stage: str, data: JsonObject, schema: type[BaseModel], deadline: datetime
+) -> JsonObject:
+    stats = {"attempts": 0, "usage": {"input": 0, "output": 0, "total": 0}}
+    outcome = "failure"
+    try:
+        result = await _generate(app, stage, data, schema, deadline, stats)
+        outcome = "success"
+        return result
+    finally:
+        budget = min(0.25, max(0, (deadline - datetime.now(timezone.utc)).total_seconds()))
+        if budget > 0:
+            try:
+                async with asyncio.timeout(budget):
+                    await llm_metrics.record_call(stage, outcome, stats["attempts"], stats["usage"])
+            except TimeoutError:
+                logger.warning("LLM metrics deadline exceeded")

@@ -128,3 +128,38 @@ def test_ai_deadline_cancels_inflight_call(ai_app):
             generate(ai_app, "answer", {}, Answer, datetime.now(timezone.utc) + timedelta(milliseconds=20))
         )
     assert error.value.code == "AI_TIMEOUT"
+
+
+def test_external_ai_omits_internal_trace_and_records_usage(ai_app, monkeypatch):
+    from app import llm_metrics
+
+    recorded = []
+
+    async def record(stage, outcome, attempts, usage):
+        recorded.append((stage, outcome, attempts, usage))
+
+    monkeypatch.setattr(llm_metrics, "record_call", record)
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        assert "X-Request-Id" not in request.headers
+        if len(requests) == 1:
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": json.dumps({"replyText": "ok", "recommendations": None})}]
+                        }
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 3, "totalTokenCount": 15},
+            },
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    asyncio.run(generate(ai_app, "answer", {}, Answer, datetime.now(timezone.utc) + timedelta(seconds=15)))
+    assert recorded == [("answer", "success", 2, {"input": 10, "output": 3, "total": 15})]

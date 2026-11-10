@@ -26,7 +26,8 @@ class Settings(BaseSettings):
 
     service_name: str = "ureka-chat"
     database_url: str = ""
-    auth_contract_mode: str = "disabled"
+    auth_contract_mode: str = "jwt"
+    api_docs_enabled: bool = False
     jwt_public_key: str = ""
     jwt_public_key_file: str = ""
     jwt_issuer: str = "ureka-auth"

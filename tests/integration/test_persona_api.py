@@ -28,6 +28,7 @@ def api(monkeypatch, isolated_database):
         .decode()
     )
     monkeypatch.setenv("AUTH_CONTRACT_MODE", "local-fixture")
+    monkeypatch.setenv("API_DOCS_ENABLED", "true")
     monkeypatch.setenv("JWT_PUBLIC_KEY", public)
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "local-test-token")
     monkeypatch.setenv("AI_MODE", "local-fixture")

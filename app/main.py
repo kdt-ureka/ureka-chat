@@ -1,8 +1,12 @@
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.openapi.utils import get_openapi
+from starlette.responses import Response
 
+from app.api.errors import error_response
+from app.errors import DomainError
 from app.types import JsonObject
 
 from .api.chat_routes import router as chat_router
@@ -22,6 +26,18 @@ app.include_router(internal)
 app.include_router(chat_router)
 app.state.run_worker_once = run_once
 install_observability(app)
+
+
+@app.middleware("http")
+async def api_docs_visibility(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    if (
+        request.url.path.rstrip("/") in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+        and not get_settings().api_docs_enabled
+    ):
+        return error_response(request, DomainError(404, "COMMON_NOT_FOUND", ""))
+    return await call_next(request)
 
 
 @app.get("/internal/bootstrap")

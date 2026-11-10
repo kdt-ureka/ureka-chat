@@ -1,9 +1,12 @@
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.main import app
 
 
-def test_swagger_declares_http_bearer_security():
+def test_swagger_declares_http_bearer_security(monkeypatch):
+    monkeypatch.setenv("API_DOCS_ENABLED", "true")
+    get_settings.cache_clear()
     document = TestClient(app).get("/openapi.json").json()
     schemes = document.get("components", {}).get("securitySchemes", {})
     bearer_names = {

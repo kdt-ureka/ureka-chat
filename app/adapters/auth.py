@@ -43,9 +43,10 @@ async def actor_from_token(authorization: Annotated[str | None, Depends(bearer_h
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError(401, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
     settings = get_settings()
-    # Production authentication stays disabled pending end-to-end integration verification.
-    if settings.auth_contract_mode != "local-fixture":
+    if settings.auth_contract_mode not in {"jwt", "local-fixture"}:
         raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "인증 연동을 준비 중입니다")
+    if not settings.jwt_public_key and not settings.jwt_public_key_file:
+        raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "인증 키 설정이 필요합니다")
     try:
         public_key = settings.jwt_public_key or Path(settings.jwt_public_key_file).read_text()
         claims = jwt.decode(

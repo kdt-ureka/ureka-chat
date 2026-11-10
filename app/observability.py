@@ -8,6 +8,7 @@ from sqlalchemy import text
 from starlette.responses import Response
 
 from app.api.routes import internal_auth
+from app.llm_metrics import render
 from app.repositories.database import database
 
 
@@ -34,9 +35,15 @@ def install_observability(app: FastAPI) -> None:
             failures = await conn.scalar(
                 text("SELECT count(*) FROM chat.chat_requests WHERE status='FAILED'")
             )
+            llm_rows = (
+                (await conn.execute(text("SELECT * FROM chat.llm_metrics ORDER BY stage, outcome")))
+                .mappings()
+                .all()
+            )
         lines = ["# TYPE chat_requests_total counter"]
         for group, count in sorted(requests.items()):
             lines.append(f'chat_requests_total{{status="{group}"}} {count}')
             lines.append(f'chat_request_duration_seconds_sum{{status="{group}"}} {seconds[group]}')
         lines += [f"chat_worker_backlog {backlog}", f"chat_failed_jobs {failures}"]
+        lines += render(list(llm_rows))
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")

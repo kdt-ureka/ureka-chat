@@ -77,14 +77,15 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 
 ## 인증과 환경 변수
 
-기본 `AUTH_CONTRACT_MODE=disabled`에서는 인증 요청을 거부합니다. `local-fixture`에서는 [JWT·actor 계약 초안](https://github.com/kdt-ureka/ureka-docs/pull/28)의 RS256·`iss=ureka-auth`와 `sub`, `actor_id`, `typ`, 회원 `fid`, `iat`, `exp`를 검증합니다. 회원은 `sub=user_id`, 비회원은 `sub=actor_id`이며, `actor_id`가 없는 기존 guest 토큰만 `sub`로 보완합니다. `aud`는 요구하거나 검사하지 않습니다. 잘못된 토큰은 401, 유효한 guest의 회원 전용 기능 접근은 403입니다. 탈퇴 정리 요청은 `actorId`가 필수이며 guest는 `subjectId`와 같아야 합니다. 회원 데이터 삭제·재접근 차단은 기존 `user_id` 기준을 유지합니다. **현재 모드는 로컬 계약 검증용이며, 운영 인증 활성화와 키 회전 연동은 아직 검증하지 않았습니다.** 내부 인증은 기존 X-Internal-Token 기준을 유지합니다.
+`AUTH_CONTRACT_MODE=jwt`(기본값)는 auth 계약의 RS256 JWT를 검증합니다. `JWT_PUBLIC_KEY` 또는 `JWT_PUBLIC_KEY_FILE`로 공개키를 설정해야 하며 미설정은 503, 유효하지 않은 토큰은 401입니다. `local-fixture`는 합성 토큰 검증용 동일 형식이며 `disabled`는 명시적으로 인증을 중단합니다. issuer는 `ureka-auth`, 회원은 `sub=user_id`, `actor_id`, `typ=access`, `fid`, `iat`, `exp`를 요구합니다. guest는 `sub=actor_id`, `typ=guest`이며 기존 guest의 누락된 `actor_id`만 sub로 보완합니다. aud는 검사하지 않습니다. auth 이외 서비스에서는 복사된 access 토큰이 만료까지 통과할 수 있습니다. 실제 auth 통합 실행 및 운영 키 회전은 배포 전에 별도로 검증해야 합니다.
 
 | 변수 | 용도 |
 |---|---|
 | DATABASE_URL | PostgreSQL SQLAlchemy URL (`postgresql+psycopg://...`) |
 | TEST_DATABASE_URL | 명시적 테스트 DB URL, 회귀 테스트 데이터 초기화 대상 |
-| AUTH_CONTRACT_MODE | 기본 disabled, 로컬 합성 테스트는 local-fixture |
-| JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | 테스트 RS256 공개키 PEM 또는 파일 |
+| AUTH_CONTRACT_MODE | 기본 jwt, 로컬 합성 테스트는 local-fixture, 명시적 중단은 disabled |
+| API_DOCS_ENABLED | 기본 false. 로컬 Swagger 사용 시 true |
+| JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | auth RS256 공개키 PEM 또는 파일 |
 | JWT_ISSUER | 기본 ureka-auth (JWT_AUDIENCE는 사용하지 않음) |
 | INTERNAL_SERVICE_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
 | RECOMMEND_BASE_URL / CONTENT_BASE_URL | 외부 서비스 주소, 로컬에서는 모의 provider |
@@ -137,3 +138,15 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 프롬프트는 app/prompts의 버전 파일로 관리합니다. 실행 모델·프롬프트·시도 횟수와 검색 버전을 저장하고 입력 snapshot은 사후 수정하지 않습니다. 외부 REST 형식은 [Gemini generateContent 공식 명세](https://ai.google.dev/api/generate-content?hl=en)를 기준으로 합니다.
 
 내부 인증 환경변수는 `INTERNAL_SERVICE_TOKEN`을 사용합니다. 기존 `INTERNAL_TOKEN`은 전환 기간에만 대체값으로 허용하며 사용 시 값 없이 폐기 예정 경고를 기록합니다. 두 변수가 함께 있으면 새 변수가 우선하며, 새 변수가 빈 값이어도 이전 값으로 대체하지 않습니다. HTTP 헤더 `X-Internal-Token`은 유지합니다.
+
+
+## PR #12 관측·배포 인계
+
+- API 문서(`/docs`, `/redoc`, `/openapi.json`, Swagger OAuth redirect)는 `API_DOCS_ENABLED=false`가 기본이며 404로 응답합니다. 로컬 Compose만 true로 켭니다. 변경한 환경변수는 프로세스 재시작 후 반영합니다.
+- 외부 Gemini 호출에는 내부 `X-Request-Id`를 보내지 않습니다. 내부 서비스 호출의 추적 헤더는 유지합니다.
+- Alembic `0002_llm_metrics`를 api·worker 시작 전에 적용합니다. 추가 테이블은 개인정보가 없는 운영용 집계이며 업무 ERD 테이블을 변경하지 않습니다.
+- `ohp_llm_calls_total{stage,outcome}`: 논리 AI 호출 수. `ohp_llm_attempts_total{stage,outcome}`: 실제 HTTP 시도 수(재시도 포함). stage는 interpret/answer/persona, outcome은 success/failure입니다.
+- `ohp_llm_tokens_total{stage,outcome,type}`: 제공자가 응답에 알려준 input/output/total 토큰 누계. 재시도·잘못된 출력에서 제공된 사용량도 포함합니다. usageMetadata가 없으면 0이며 추정하지 않습니다. total에는 제공자 내부 토큰이 포함될 수 있어 input+output과 다를 수 있습니다. 금액·청구서 지표가 아닙니다.
+- api·worker가 같은 DB에 원자적으로 집계하고 API의 내부 토큰으로 보호된 `/internal/v1/metrics`에서 노출합니다. worker 직접 HTTP 포트는 필요하지 않습니다. 여러 API replica에서 같은 DB 총합을 노출하므로 수집기는 하나의 논리 대상만 scrape하거나 replica 간 중복 합산을 피해야 합니다.
+- 기록은 호출 완료 시 최대 250ms 및 남은 전체 기한 내에서 best effort로 수행합니다. 프로세스 강제 종료·기한 소진·DB 장애에는 누락될 수 있으며 정확한 과금 정산에 쓰지 않습니다. 요청 원문·actor·토큰·동적 모델명은 라벨에 넣지 않습니다.
+- CN 배포 후속: [이슈 #25](https://github.com/kdt-ureka/ureka-chat/issues/25), 상세 체크리스트는 [배포 인계](docs/deployment-handoff.md)를 따릅니다. Helm·ESO·NetworkPolicy의 실제 구현/클러스터 적용은 CN 후속이며 아직 완료가 아닙니다.

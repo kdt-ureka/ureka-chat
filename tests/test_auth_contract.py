@@ -164,3 +164,10 @@ def test_missing_or_malformed_authorization(credentials, authorization):
     with pytest.raises(DomainError) as error:
         asyncio.run(actor_from_token(authorization))
     assert (error.value.status, error.value.code) == (401, "AUTH_UNAUTHORIZED")
+
+
+def test_jwt_mode_accepts_auth_contract(credentials, monkeypatch):
+    key, claims = credentials
+    monkeypatch.setenv("AUTH_CONTRACT_MODE", "jwt")
+    get_settings.cache_clear()
+    assert decode(key, claims).user_id == claims["sub"]
