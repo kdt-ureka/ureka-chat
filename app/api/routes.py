@@ -69,7 +69,7 @@ class Cleanup(BaseModel):
 
 
 async def internal_auth(x_internal_token: Annotated[str | None, Header()] = None) -> None:
-    expected = get_settings().internal_token
+    expected = get_settings().internal_service_token
     if not expected or not x_internal_token or not compare_digest(x_internal_token, expected):
         raise DomainError(401, "AUTH_UNAUTHORIZED", "인증 정보를 확인해 주세요")
 

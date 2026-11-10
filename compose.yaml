@@ -67,7 +67,7 @@ services:
       AI_BASE_URL: http://providers:8080
       AUTH_CONTRACT_MODE: local-fixture
       JWT_PUBLIC_KEY_FILE: /fixtures-public/public.pem
-      INTERNAL_TOKEN: local-fixture-internal-only
+      INTERNAL_SERVICE_TOKEN: local-fixture-internal-only
       RECOMMEND_BASE_URL: http://providers:8080
       CONTENT_BASE_URL: http://providers:8080
     volumes:

@@ -20,7 +20,7 @@ async def call_provider(
     timeout: float = 8.0,
 ) -> JsonObject:
     settings = get_settings()
-    if not settings.internal_token:
+    if not settings.internal_service_token:
         raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "서비스 연결을 준비 중입니다")
     base = settings.content_base_url if service == "content" else settings.recommend_base_url
     try:
@@ -29,7 +29,7 @@ async def call_provider(
             transport=getattr(app.state, "provider_transport", None),
             timeout=timeout,
             headers={
-                "X-Internal-Token": settings.internal_token,
+                "X-Internal-Token": settings.internal_service_token,
                 "X-Request-Id": (body or {}).get("requestId", request_id()),
             },
         ) as client:

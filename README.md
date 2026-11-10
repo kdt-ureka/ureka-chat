@@ -86,7 +86,7 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 | AUTH_CONTRACT_MODE | 기본 disabled, 로컬 합성 테스트는 local-fixture |
 | JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | 테스트 RS256 공개키 PEM 또는 파일 |
 | JWT_ISSUER | 기본 ureka-auth (JWT_AUDIENCE는 사용하지 않음) |
-| INTERNAL_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
+| INTERNAL_SERVICE_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
 | RECOMMEND_BASE_URL / CONTENT_BASE_URL | 외부 서비스 주소, 로컬에서는 모의 provider |
 
 `.env`는 저장소 루트 파일만 읽으며 이미지에는 넣지 않습니다. 실제 secret은 커밋하지 않습니다. migration은 서버가 자동 실행하지 않으며 운영 DB에 문서 DDL을 직접 실행하지 않습니다.
@@ -135,3 +135,5 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 | AI_MAX_ATTEMPTS | 기본3, 최초 포함1~4 |
 
 프롬프트는 app/prompts의 버전 파일로 관리합니다. 실행 모델·프롬프트·시도 횟수와 검색 버전을 저장하고 입력 snapshot은 사후 수정하지 않습니다. 외부 REST 형식은 [Gemini generateContent 공식 명세](https://ai.google.dev/api/generate-content?hl=en)를 기준으로 합니다.
+
+내부 인증 환경변수는 `INTERNAL_SERVICE_TOKEN`을 사용합니다. 기존 `INTERNAL_TOKEN`은 전환 기간에만 대체값으로 허용하며 사용 시 값 없이 폐기 예정 경고를 기록합니다. 두 변수가 함께 있으면 새 변수가 우선하며, 새 변수가 빈 값이어도 이전 값으로 대체하지 않습니다. HTTP 헤더 `X-Internal-Token`은 유지합니다.
