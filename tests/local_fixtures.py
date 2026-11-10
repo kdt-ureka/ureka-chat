@@ -60,6 +60,7 @@ def token():
                 "actor_id": ACTOR,
                 "fid": "00000000-0000-7000-8000-000000000060",
                 "typ": "access",
+                "roles": ["USER"],
                 "iat": now,
                 "exp": now + timedelta(minutes=15),
                 "iss": "ureka-auth",

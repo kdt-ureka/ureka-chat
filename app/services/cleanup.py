@@ -16,7 +16,7 @@ async def cleanup_subject(request_id: str, kind: str, subject: str) -> None:
             (
                 await conn.execute(
                     text(
-                        "SELECT subject_kind, subject_id FROM chat.subject_cleanup_receipts WHERE cleanup_request_id=:id"
+                        "SELECT subject_kind, subject_id, status FROM chat.subject_cleanup_receipts WHERE cleanup_request_id=:id"
                     ),
                     {"id": request_id},
                 )
@@ -26,6 +26,8 @@ async def cleanup_subject(request_id: str, kind: str, subject: str) -> None:
         )
         if previous and (previous["subject_kind"] != kind or str(previous["subject_id"]) != subject):
             raise DomainError(409, "COMMON_IDEMPOTENCY_CONFLICT", "요청 내용이 다릅니다")
+        if previous and previous["status"] == "COMPLETED":
+            return
         await conn.execute(
             text(
                 "INSERT INTO chat.subject_cleanup_receipts(subject_id,subject_kind,cleanup_request_id) "

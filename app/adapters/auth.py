@@ -54,7 +54,7 @@ async def actor_from_token(authorization: Annotated[str | None, Depends(bearer_h
             public_key,
             algorithms=["RS256"],
             issuer=settings.jwt_issuer,
-            options={"require": ["sub", "exp", "iat", "iss", "typ"], "verify_aud": False},
+            options={"require": ["sub", "actor_id", "exp", "iat", "iss", "typ"], "verify_aud": False},
         )
         for field in ("iat", "exp"):
             if type(claims[field]) not in (int, float) or not isfinite(claims[field]):
@@ -66,7 +66,7 @@ async def actor_from_token(authorization: Annotated[str | None, Depends(bearer_h
             UUID(claims["fid"])
             user, kind = subject, "MEMBER"
         elif token_type == "guest":
-            actor_id = str(UUID(claims.get("actor_id", claims["sub"])))
+            actor_id = str(UUID(claims["actor_id"]))
             if actor_id != subject or "fid" in claims:
                 raise ValueError("invalid guest")
             user, kind = None, "GUEST"

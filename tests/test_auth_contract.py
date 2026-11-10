@@ -54,13 +54,10 @@ def test_member_mapping_without_audience(credentials):
     assert decode(key, {**claims, "aud": "other-service"}) == actor
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_guest_mapping_and_member_forbidden(credentials, legacy):
+def test_guest_mapping_and_member_forbidden(credentials):
     key, claims = credentials
     claims.update(typ="guest", sub=claims["actor_id"])
     del claims["fid"]
-    if legacy:
-        del claims["actor_id"]
     actor = decode(key, claims)
     assert actor.actor_id == claims["sub"] and actor.user_id is None
     assert actor.expires_at == datetime.fromtimestamp(claims["exp"], timezone.utc)
@@ -170,4 +167,24 @@ def test_jwt_mode_accepts_auth_contract(credentials, monkeypatch):
     key, claims = credentials
     monkeypatch.setenv("AUTH_CONTRACT_MODE", "jwt")
     get_settings.cache_clear()
+    assert decode(key, claims).user_id == claims["sub"]
+
+
+@pytest.mark.parametrize("token_type", ["access", "guest"])
+def test_actor_id_is_required_for_all_token_types(credentials, token_type):
+    key, claims = credentials
+    if token_type == "guest":
+        claims.update(typ="guest", sub=claims["actor_id"])
+        del claims["fid"]
+    del claims["actor_id"]
+    with pytest.raises(DomainError) as error:
+        decode(key, claims)
+    assert (error.value.status, error.value.code) == (401, "AUTH_UNAUTHORIZED")
+
+
+@pytest.mark.parametrize("roles", [None, [], ["USER"], ["USER", "ADMIN"]])
+def test_chat_does_not_use_roles_for_member_identity(credentials, roles):
+    key, claims = credentials
+    if roles is not None:
+        claims["roles"] = roles
     assert decode(key, claims).user_id == claims["sub"]

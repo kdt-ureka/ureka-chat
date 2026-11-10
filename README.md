@@ -77,7 +77,7 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 
 ## 인증과 환경 변수
 
-`AUTH_CONTRACT_MODE=jwt`(기본값)는 auth 계약의 RS256 JWT를 검증합니다. `JWT_PUBLIC_KEY` 또는 `JWT_PUBLIC_KEY_FILE`로 공개키를 설정해야 하며 미설정은 503, 유효하지 않은 토큰은 401입니다. `local-fixture`는 합성 토큰 검증용 동일 형식이며 `disabled`는 명시적으로 인증을 중단합니다. issuer는 `ureka-auth`, 회원은 `sub=user_id`, `actor_id`, `typ=access`, `fid`, `iat`, `exp`를 요구합니다. guest는 `sub=actor_id`, `typ=guest`이며 기존 guest의 누락된 `actor_id`만 sub로 보완합니다. aud는 검사하지 않습니다. auth 이외 서비스에서는 복사된 access 토큰이 만료까지 통과할 수 있습니다. 실제 auth 통합 실행 및 운영 키 회전은 배포 전에 별도로 검증해야 합니다.
+`AUTH_CONTRACT_MODE=jwt`(기본값)는 auth 계약의 RS256 JWT를 검증합니다. `JWT_PUBLIC_KEY` 또는 `JWT_PUBLIC_KEY_FILE`로 공개키를 설정해야 하며 미설정은 503, 유효하지 않은 토큰은 401입니다. `local-fixture`는 합성 토큰 검증용 동일 형식이며 `disabled`는 명시적으로 인증을 중단합니다. issuer는 `ureka-auth`, 회원은 `sub=user_id`, `actor_id`, `typ=access`, `fid`, `iat`, `exp`를 요구합니다. 회원·guest 모두 `actor_id`가 필수이며 누락 시 401 `AUTH_UNAUTHORIZED`입니다. guest는 `sub=actor_id`, `typ=guest`이고 `fid`가 없어야 합니다. `roles`는 auth가 회원 토큰에 발급하며 chat은 권한 판단에 사용하지 않습니다. aud는 검사하지 않습니다. auth 이외 서비스에서는 복사된 access 토큰이 만료까지 통과할 수 있습니다. 실제 auth 통합 실행 및 운영 키 회전은 배포 전에 별도로 검증해야 합니다.
 
 | 변수 | 용도 |
 |---|---|
@@ -150,3 +150,10 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 - api·worker가 같은 DB에 원자적으로 집계하고 API의 내부 토큰으로 보호된 `/internal/v1/metrics`에서 노출합니다. worker 직접 HTTP 포트는 필요하지 않습니다. 여러 API replica에서 같은 DB 총합을 노출하므로 수집기는 하나의 논리 대상만 scrape하거나 replica 간 중복 합산을 피해야 합니다.
 - 기록은 호출 완료 시 최대 250ms 및 남은 전체 기한 내에서 best effort로 수행합니다. 프로세스 강제 종료·기한 소진·DB 장애에는 누락될 수 있으며 정확한 과금 정산에 쓰지 않습니다. 요청 원문·actor·토큰·동적 모델명은 라벨에 넣지 않습니다.
 - CN 배포 후속: [이슈 #25](https://github.com/kdt-ureka/ureka-chat/issues/25), 상세 체크리스트는 [배포 인계](docs/deployment-handoff.md)를 따릅니다. Helm·ESO·NetworkPolicy의 실제 구현/클러스터 적용은 CN 후속이며 아직 완료가 아닙니다.
+
+
+## 병합된 JWT·actor 계약 반영
+
+기준은 [JWT·actor 계약](../ureka-docs/api/JWT_actor_계약_v1.0.md) 3·4·8절입니다. guest의 actor_id 누락 호환은 제공하지 않습니다. 관리자 roles는 chat의 회원/비회원 구분이나 소유권을 바꾸지 않습니다.
+
+탈퇴 정리는 한 번 요청하고 실패 시 같은 cleanupRequestId로 재시도합니다. 로컬 삭제와 COMPLETED 기록을 커밋한 뒤 204를 반환하며, 완료된 동일 요청은 삭제·완료시각 갱신 없이 204를 반환합니다. 지연 정리 단계를 추가하지 않습니다. chat은 기존 정리 기록과 로컬 잠금으로 이후 쓰기·늦은 worker 결과를 계속 차단합니다. 비회원 데이터의 회원 이관은 하지 않습니다.
