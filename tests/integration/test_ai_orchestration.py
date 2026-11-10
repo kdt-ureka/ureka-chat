@@ -225,3 +225,51 @@ def test_blank_content_title_is_not_sent_as_a_recommendation(flow):
         assert response.status_code == 502, "AI-EMPTY-TITLE"
     finally:
         app.state.provider_transport = original
+
+
+def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
+    from tests.integration.test_persona_api import GENRES, SYSTEM
+
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original = app.state.provider_transport
+    calls = []
+
+    def provider(request):
+        if request.url.path == "/internal/v1/recommendations":
+            calls.append(request)
+            return httpx.Response(
+                400, json={"error": {"code": "UNKNOWN_OR_INACTIVE_OPTION", "message": "private-debug"}}
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    try:
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": SYSTEM, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "UNKNOWN_OR_INACTIVE_OPTION"
+        response = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "추천"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 200
+        assert "event: error" in response.text
+        assert "UNKNOWN_OR_INACTIVE_OPTION" in response.text
+        assert "private-debug" not in response.text
+        assert "event: done" not in response.text
+        chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        identity = chunks[0]["chatRequestId"]
+        state = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=headers).json()["data"][
+            "chatRequest"
+        ]
+        assert state["status"] == "FAILED"
+        assert state["error"]["code"] == "UNKNOWN_OR_INACTIVE_OPTION"
+        assert "private-debug" not in state["error"]["message"]
+        assert len(calls) == 2
+    finally:
+        app.state.provider_transport = original

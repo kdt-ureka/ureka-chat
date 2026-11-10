@@ -7,6 +7,9 @@ class FieldIssue(TypedDict):
 
 
 MESSAGES = {
+    "INVALID_SEARCH_INPUT": "검색 입력값을 확인해 주세요",
+    "UNKNOWN_OR_INACTIVE_OPTION": "검색 조건을 다시 선택해 주세요",
+    "NO_ACTIVE_SELECTED_PROVIDER": "이용 가능한 OTT를 다시 선택해 주세요",
     "COMMON_INVALID_INPUT": "입력값을 확인해 주세요",
     "COMMON_INVALID_CURSOR": "잘못된 커서입니다",
     "AUTH_UNAUTHORIZED": "로그인이 필요합니다",

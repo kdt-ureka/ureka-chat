@@ -2,11 +2,20 @@ import httpx
 from fastapi import FastAPI
 
 from app.config import get_settings
-from app.errors import DomainError
+from app.errors import MESSAGES, DomainError
 from app.schemas.chat import ChatInput, GenreInput
 from app.schemas.personas import Preferences
 from app.tracing import request_id
 from app.types import JsonObject, ProviderInput
+
+RECOMMEND_INPUT_CODES = frozenset(
+    {
+        "COMMON_INVALID_INPUT",
+        "INVALID_SEARCH_INPUT",
+        "UNKNOWN_OR_INACTIVE_OPTION",
+        "NO_ACTIVE_SELECTED_PROVIDER",
+    }
+)
 
 
 async def call_provider(
@@ -49,6 +58,15 @@ async def call_provider(
             504 if service == "recommend" else 503, code, "응답 시간이 초과되었습니다"
         ) from None
     except httpx.HTTPStatusError as exc:
+        if service == "recommend" and exc.response.status_code == 400:
+            try:
+                payload = exc.response.json()
+            except (ValueError, RecursionError):
+                payload = None
+            error = payload.get("error") if isinstance(payload, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            if isinstance(code, str) and code in RECOMMEND_INPUT_CODES:
+                raise DomainError(400, code, MESSAGES[code]) from None
         code = "AI_UNAVAILABLE" if service == "recommend" else "COMMON_SERVICE_UNAVAILABLE"
         status = 503
         if service == "recommend" and exc.response.status_code not in {429, 503}:
