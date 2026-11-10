@@ -1,0 +1,16 @@
+# Uses the existing isolated test PostgreSQL; never recreates the demo DB or providers.
+name: ureka-chat-ac
+services:
+  test:
+    image: ureka-chat-ac:test
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    environment:
+      DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_test
+      TEST_DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_test
+    networks: [test-db]
+networks:
+  test-db:
+    external: true
+    name: ureka-chat-dev_default

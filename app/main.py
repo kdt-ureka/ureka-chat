@@ -1,27 +1,64 @@
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.openapi.utils import get_openapi
+from starlette.responses import Response
 
+from app.api.errors import error_response
+from app.errors import DomainError
+from app.types import JsonObject
+
+from .api.chat_routes import router as chat_router
+from .api.errors import register_errors
+from .api.health import router as health_router
+from .api.routes import internal, router
 from .config import Settings, get_settings
+from .observability import install_observability
+from .worker import run_once
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-
 app = FastAPI(title="Ureka Chat", version="0.1.0")
+register_errors(app)
+app.include_router(health_router)
+app.include_router(router)
+app.include_router(internal)
+app.include_router(chat_router)
+app.state.run_worker_once = run_once
+install_observability(app)
 
 
-@app.get("/healthz")
-def healthz() -> dict:
-    """프로세스가 살아 있는지만 본다."""
-    return {"status": "ok"}
-
-
-@app.get("/readyz")
-def readyz() -> dict:
-    """앱 준비 상태만 본다. DB·Redis·다른 서비스 의존성 검사는 연결을 구현할 때 추가한다."""
-    return {"status": "ok"}
+@app.middleware("http")
+async def api_docs_visibility(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    if (
+        request.url.path.rstrip("/") in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+        and not get_settings().api_docs_enabled
+    ):
+        return error_response(request, DomainError(404, "COMMON_NOT_FOUND", ""))
+    return await call_next(request)
 
 
 @app.get("/internal/bootstrap")
 def bootstrap(settings: SettingsDep) -> dict:
-    """초기 실행 확인용. 업무 API가 아니며 외부 Ingress에 노출하지 않는다."""
-    return {"service": settings.service_name, "status": "bootstrap", "businessFeatures": "not-implemented"}
+    """Initial execution metadata; never expose this path through external Ingress."""
+    return {
+        "service": settings.service_name,
+        "status": "local-implementation",
+        "businessFeatures": "must-local",
+    }
+
+
+def contract_openapi() -> JsonObject:
+    if app.openapi_schema is None:
+        document = get_openapi(title=app.title, version=app.version, routes=app.routes)
+        for methods in document["paths"].values():
+            for operation in methods.values():
+                if isinstance(operation, dict) and "responses" in operation:
+                    operation["responses"].pop("422", None)
+        app.openapi_schema = document
+    return app.openapi_schema
+
+
+app.openapi = contract_openapi

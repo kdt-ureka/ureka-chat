@@ -1,0 +1,103 @@
+name: ureka-chat-dev
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: ureka_chat_test
+      POSTGRES_USER: chat_test
+      POSTGRES_PASSWORD: local-test-only
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U chat_test -d ureka_chat_test]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    tmpfs:
+      - /var/lib/postgresql
+    volumes:
+      - ./scripts/postgres-init:/docker-entrypoint-initdb.d:ro
+  test:
+    image: ureka-chat-dev:test
+    working_dir: /workspace
+    environment:
+      DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_test
+      TEST_DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_test
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [python, -m, pytest, -q]
+  keys:
+    image: ureka-chat-dev:test
+    volumes:
+      - local-keys:/fixtures
+      - local-public:/fixtures-public
+    command: [python, -m, tests.local_fixtures, keys]
+  migrate:
+    image: ureka-chat-dev:test
+    environment:
+      DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_local_test
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [python, -m, alembic, upgrade, head]
+  seed:
+    image: ureka-chat-dev:test
+    environment:
+      DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_local_test
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: [python, -m, tests.local_fixtures, seed]
+  providers:
+    image: ureka-chat-dev:test
+    command: [python, -m, uvicorn, tests.mock_services:app, --host, 0.0.0.0, --port, '8080']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  api:
+    image: ureka-chat-dev:test
+    environment: &app-env
+      DATABASE_URL: postgresql+psycopg://chat_test:local-test-only@postgres:5432/ureka_chat_local_test
+      AI_MODE: local-fixture
+      AI_API_KEY: local-fixture-ai-only
+      AI_BASE_URL: http://providers:8080
+      AUTH_CONTRACT_MODE: local-fixture
+      API_DOCS_ENABLED: 'true'
+      JWT_PUBLIC_KEY_FILE: /fixtures-public/public.pem
+      INTERNAL_SERVICE_TOKEN: local-fixture-internal-only
+      RECOMMEND_BASE_URL: http://providers:8080
+      CONTENT_BASE_URL: http://providers:8080
+    volumes:
+      - local-public:/fixtures-public:ro
+    depends_on:
+      keys:
+        condition: service_completed_successfully
+      seed:
+        condition: service_completed_successfully
+      providers:
+        condition: service_healthy
+    ports:
+      - 127.0.0.1:8082:8080
+    command: [python, -m, uvicorn, app.main:app, --host, 0.0.0.0, --port, '8080']
+  worker:
+    image: ureka-chat-dev:test
+    environment: *app-env
+    volumes:
+      - local-public:/fixtures-public:ro
+    depends_on:
+      api:
+        condition: service_started
+    command: [python, -m, app.worker]
+  fixture-token:
+    image: ureka-chat-dev:test
+    profiles: [tools]
+    volumes:
+      - local-keys:/fixtures:ro
+    command: [python, -m, tests.local_fixtures, token]
+volumes:
+  local-keys:
+  local-public:

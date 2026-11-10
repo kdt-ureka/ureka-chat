@@ -1,0 +1,103 @@
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI
+from sqlalchemy import text
+
+from app.adapters.auth import Actor
+from app.adapters.providers import effective_ott_ids, validate_conditions, validate_preferences
+from app.errors import DomainError
+from app.ids import new_id
+from app.repositories.actors import ensure_actor
+from app.repositories.database import database
+from app.schemas.chat import GenreInput
+from app.services.context import snapshot
+from app.services.idempotency import begin_key, finish_key
+from app.services.personas import owned_persona
+from app.services.results import resolve_result, save_result
+from app.services.stored_results import stored_response
+from app.services.usage import charge
+from app.types import JsonObject
+
+
+async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | None) -> JsonObject:
+    started = datetime.now(timezone.utc)
+    async with database() as conn:
+        await ensure_actor(conn, actor)
+        persona = await owned_persona(conn, actor, body.personaId)
+        identity, existing = await begin_key(
+            conn,
+            actor,
+            "POST /recommendations",
+            "/recommendations",
+            key,
+            body.model_dump(exclude_unset=True),
+            body.personaId,
+        )
+        if existing:
+            if existing["status"] == "FAILED":
+                error = (existing["response_snapshot"] or {}).get("error", {})
+                raise DomainError(
+                    existing["http_status"],
+                    error.get("code", "COMMON_SERVICE_UNAVAILABLE"),
+                    error.get("message", "추천 요청이 실패했습니다"),
+                )
+            return stored_response(existing["response_snapshot"])
+        await validate_preferences(app, body)
+        await validate_conditions(app, body)
+        snap = await snapshot(
+            conn,
+            actor,
+            persona,
+            body=body.model_dump(exclude_unset=True),
+            previous=body.previousRecommendationId,
+        )
+        snap["requestKind"] = "GENRE"
+        snap["idempotencyId"] = identity
+        selected = snap["providerInput"]["preferences"].get("ottProviderIds", [])
+        snap["selectedOttProviderIds"] = selected
+        snap["providerInput"]["preferences"]["ottProviderIds"] = await effective_ott_ids(app, selected)
+        await charge(conn, actor, "GENRE_RECOMMENDATION")
+        run = new_id()
+        await conn.execute(
+            text(
+                "INSERT INTO chat.recommendation_runs(run_id,actor_id,persona_id,input_snapshot) VALUES (:id,:actor,:persona,CAST(:snapshot AS jsonb))"
+            ),
+            {"id": run, "actor": actor.actor_id, "persona": body.personaId, "snapshot": json.dumps(snap)},
+        )
+    try:
+        async with asyncio.timeout(max(0.001, 15 - (datetime.now(timezone.utc) - started).total_seconds())):
+            result, cards = await resolve_result(app, snap, started + timedelta(seconds=15), actor)
+            if cards is None:
+                raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "추천 결과를 불러올 수 없습니다")
+            async with database() as conn:
+                await ensure_actor(conn, actor)
+                response = {
+                    "recommendation": await save_result(
+                        conn, actor, body.personaId, snap, result, cards, run_id=run
+                    )
+                }
+                await finish_key(conn, identity, "COMPLETED", 201, response)
+            return response
+    except (DomainError, TimeoutError) as exc:
+        failure = (
+            exc
+            if isinstance(exc, DomainError)
+            else DomainError(504, "AI_TIMEOUT", "추천 시간이 초과되었습니다")
+        )
+        async with database() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE chat.recommendation_runs SET status='FAILED',completed_at=CURRENT_TIMESTAMP WHERE run_id=:id AND status='PROCESSING'"
+                ),
+                {"id": run},
+            )
+            await finish_key(
+                conn,
+                identity,
+                "FAILED",
+                failure.status,
+                {"error": {"code": failure.code, "message": failure.message}},
+            )
+        raise failure from None

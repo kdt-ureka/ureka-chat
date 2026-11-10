@@ -1,0 +1,82 @@
+from hmac import compare_digest
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from app.adapters.auth import Actor, actor_from_token
+from app.config import get_settings
+from app.errors import DomainError
+from app.schemas.personas import PreferenceEdit, Preferences
+from app.schemas.responses import ERROR_RESPONSES, Envelope, PersonaData, PersonaList, QuotaData
+from app.services.cleanup import cleanup_subject
+from app.services.personas import create_persona, edit_preferences, list_personas
+from app.services.usage import get_quota
+from app.types import JsonObject
+
+router = APIRouter(prefix="/api/chat/v1", responses=ERROR_RESPONSES)
+internal = APIRouter(prefix="/internal/v1", responses=ERROR_RESPONSES)
+CurrentActor = Annotated[Actor, Depends(actor_from_token)]
+
+
+def envelope(request: Request, data: JsonObject, status: int = 200) -> JSONResponse:
+    payload = {"data": data, "meta": {"requestId": request.state.request_id}}
+    model = request.scope["route"].response_model
+    if model is not None:
+        payload = model.model_validate(payload).model_dump(mode="json")
+    return JSONResponse(payload, status_code=status)
+
+
+@router.get("/personas", response_model=Envelope[PersonaList])
+async def personas(request: Request, actor: CurrentActor) -> JSONResponse:
+    return envelope(request, await list_personas(actor))
+
+
+@router.post("/personas", status_code=201, response_model=Envelope[PersonaData])
+async def create(
+    request: Request,
+    actor: CurrentActor,
+    body: Preferences,
+    idempotency_key: Annotated[UUID, Header()],
+) -> JSONResponse:
+    data, status = await create_persona(request.app, actor, body, str(idempotency_key))
+    return envelope(request, data, status)
+
+
+@router.patch("/personas/{persona_id}", response_model=Envelope[PersonaData])
+async def edit(request: Request, actor: CurrentActor, persona_id: UUID, body: PreferenceEdit) -> JSONResponse:
+    return envelope(request, await edit_preferences(request.app, actor, str(persona_id), body))
+
+
+@router.get("/message-quota", response_model=Envelope[QuotaData])
+async def quota(request: Request, actor: CurrentActor) -> JSONResponse:
+    return envelope(request, await get_quota(actor))
+
+
+class Cleanup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    subjectKind: Literal["MEMBER", "GUEST"]
+    subjectId: UUID
+    actorId: UUID
+
+    @model_validator(mode="after")
+    def validate_guest_actor(self) -> "Cleanup":
+        if self.subjectKind == "GUEST" and self.subjectId != self.actorId:
+            raise ValueError("guest subjectId must equal actorId")
+        return self
+
+
+async def internal_auth(x_internal_token: Annotated[str | None, Header()] = None) -> None:
+    expected = get_settings().internal_service_token
+    if not expected or not x_internal_token or not compare_digest(x_internal_token, expected):
+        raise DomainError(401, "AUTH_UNAUTHORIZED", "인증 정보를 확인해 주세요")
+
+
+@internal.put(
+    "/subject-cleanups/{cleanup_request_id}", status_code=204, dependencies=[Depends(internal_auth)]
+)
+async def cleanup(cleanup_request_id: UUID, body: Cleanup) -> Response:
+    await cleanup_subject(str(cleanup_request_id), body.subjectKind, str(body.subjectId))
+    return Response(status_code=204)

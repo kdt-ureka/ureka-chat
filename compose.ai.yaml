@@ -1,0 +1,13 @@
+# Explicit real Gemini opt-in; recommend remains the local search fixture.
+services:
+  api:
+    environment: &real-ai
+      AI_MODE: gemini
+      AI_API_KEY: ${AI_API_KEY:?Set AI_API_KEY in the repository .env or environment}
+      AI_BASE_URL: https://generativelanguage.googleapis.com
+      AI_INTERPRET_MODEL: ${AI_INTERPRET_MODEL:-gemini-3.1-flash-lite}
+      AI_ANSWER_MODEL: ${AI_ANSWER_MODEL:-gemini-3.1-flash-lite}
+      AI_PERSONA_MODEL: ${AI_PERSONA_MODEL:-gemini-3.1-flash-lite}
+      AI_MAX_ATTEMPTS: ${AI_MAX_ATTEMPTS:-3}
+  worker:
+    environment: *real-ai

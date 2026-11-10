@@ -1,0 +1,275 @@
+import json
+from uuid import uuid4
+
+import httpx
+
+from app.main import app
+from tests.integration.test_chat_flow import create_custom
+from tests.integration.test_chat_flow import flow as flow_fixture
+
+flow = flow_fixture
+
+
+def test_ordinary_chat_uses_chat_ai_without_search(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    stages = []
+
+    def ai(request):
+        payload = json.loads(request.content)
+        stage = payload["systemInstruction"]["parts"][0]["text"].splitlines()[0]
+        stages.append(stage)
+        value = (
+            {"intent": "CHAT", "query": "", "conditions": {}}
+            if stage == "interpret-v1"
+            else {"replyText": "안녕하세요", "recommendations": None}
+        )
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    app.state.ai_transport = httpx.MockTransport(ai)
+    original = app.state.provider_transport
+    searches = []
+
+    def provider(request):
+        if request.url.path == "/internal/v1/recommendations":
+            searches.append(request)
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "안녕"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    app.state.provider_transport = original
+    del app.state.ai_transport
+    assert stages == ["interpret-v1", "answer-v1"], "AI-CHAT-OWNERSHIP"
+    assert not searches
+    assert "event: done" in response.text and "event: result" not in response.text
+
+
+def test_rag_search_contract_omits_private_context(flow):
+    client, headers, _, _, _, calls = flow
+    persona = create_custom(flow)
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "추천해줘"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in response.text
+    assert calls[-1]["contractVersion"] == "recommend-search-v2"
+    assert set(calls[-1]) == {
+        "contractVersion",
+        "requestId",
+        "deadlineAt",
+        "query",
+        "preferences",
+        "conditions",
+        "excludedContentIds",
+        "targetCount",
+    }
+
+
+def test_answer_cannot_invent_recommendation(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original = app.state.ai_transport
+
+    def ai(request):
+        if "answer-v1" in json.loads(request.content)["systemInstruction"]["parts"][0]["text"]:
+            value = {
+                "replyText": "invented",
+                "recommendations": [{"contentId": str(uuid4()), "reason": "made up"}],
+            }
+            return httpx.Response(
+                200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+            )
+        return original.handle_request(request)
+
+    app.state.ai_transport = httpx.MockTransport(ai)
+    try:
+        r = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "추천"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert "event: error" in r.text and "event: done" not in r.text
+        assert "AI_UPSTREAM_ERROR" in r.text
+    finally:
+        app.state.ai_transport = original
+
+
+def test_persona_creation_never_calls_recommend(flow):
+    client, headers, *_ = flow
+    original = app.state.provider_transport
+    old_calls = []
+
+    def provider(request):
+        if request.url.path == "/internal/v1/persona-profiles":
+            old_calls.append(request)
+            return httpx.Response(500)
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    try:
+        create_custom(flow)
+        assert not old_calls
+        assert any(
+            "persona-v1" in p["systemInstruction"]["parts"][0]["text"] for p in app.state.test_ai_calls
+        )
+    finally:
+        app.state.provider_transport = original
+
+
+def test_old_recommend_response_is_rejected(flow):
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original = app.state.provider_transport
+
+    def old(request):
+        if request.url.path == "/internal/v1/recommendations":
+            return httpx.Response(
+                200, json={"responseType": "RECOMMEND", "replyText": "old", "recommendations": []}
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(old)
+    try:
+        r = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "추천"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert "event: error" in r.text and "event: done" not in r.text
+        assert "AI_UPSTREAM_ERROR" in r.text
+    finally:
+        app.state.provider_transport = original
+
+
+def test_interpreted_conditions_persist_without_overriding_explicit_input(flow):
+    client, headers, _, _, _, calls = flow
+    persona = create_custom(flow)
+    original = app.state.ai_transport
+    interpretations = 0
+
+    def ai(request):
+        nonlocal interpretations
+        if json.loads(request.content)["systemInstruction"]["parts"][0]["text"].startswith("interpret-v1"):
+            interpretations += 1
+            conditions = {"maxRuntimeMinutes": 30} if interpretations == 1 else {}
+            value = {"intent": "RAG", "query": "search", "conditions": conditions}
+            return httpx.Response(
+                200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+            )
+        return original.handle_request(request)
+
+    app.state.ai_transport = httpx.MockTransport(ai)
+    try:
+        path = f"/api/chat/v1/personas/{persona}/chat-requests"
+        for body in [
+            {"text": "30분짜리 추천"},
+            {"text": "다시"},
+            {"text": "직접 지정", "finalOverrides": {"maxRuntimeMinutes": 20}},
+        ]:
+            r = client.post(path, json=body, headers={**headers, "Idempotency-Key": str(uuid4())})
+            assert "event: done" in r.text
+        assert [x["conditions"]["maxRuntimeMinutes"] for x in calls] == [30, 30, 20]
+    finally:
+        app.state.ai_transport = original
+
+
+def test_chat_processing_deadline_is_fifteen_seconds(api):
+    import asyncio
+
+    import psycopg
+
+    from app.adapters.auth import actor_from_token
+    from app.schemas.chat import ChatInput
+    from app.services.chat import accept_chat
+
+    client, headers, _, url = api
+    persona = create_custom(api)
+    actor = asyncio.run(actor_from_token(headers["Authorization"]))
+    accepted, _ = asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
+    with psycopg.connect(url) as conn:
+        seconds = conn.execute(
+            "SELECT EXTRACT(EPOCH FROM processing_deadline_at-created_at) FROM chat.chat_requests WHERE chat_request_id=%s",
+            (accepted["chatRequestId"],),
+        ).fetchone()[0]
+    assert seconds == 15
+
+
+def test_blank_content_title_is_not_sent_as_a_recommendation(flow):
+    from tests.integration.test_persona_api import GENRES, SYSTEM
+
+    client, headers, *_ = flow
+    original = app.state.provider_transport
+
+    def provider(request):
+        response = original.handle_request(request)
+        if request.url.path == "/internal/v1/contents":
+            data = response.json()
+            data["items"][0]["content"]["title"] = "   "
+            return httpx.Response(200, json=data)
+        return response
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    try:
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": SYSTEM, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 502, "AI-EMPTY-TITLE"
+    finally:
+        app.state.provider_transport = original
+
+
+def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
+    from tests.integration.test_persona_api import GENRES, SYSTEM
+
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original = app.state.provider_transport
+    calls = []
+
+    def provider(request):
+        if request.url.path == "/internal/v1/recommendations":
+            calls.append(request)
+            return httpx.Response(
+                400, json={"error": {"code": "UNKNOWN_OR_INACTIVE_OPTION", "message": "private-debug"}}
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    try:
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": SYSTEM, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "UNKNOWN_OR_INACTIVE_OPTION"
+        response = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "추천"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 200
+        assert "event: error" in response.text
+        assert "UNKNOWN_OR_INACTIVE_OPTION" in response.text
+        assert "private-debug" not in response.text
+        assert "event: done" not in response.text
+        chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        identity = chunks[0]["chatRequestId"]
+        state = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=headers).json()["data"][
+            "chatRequest"
+        ]
+        assert state["status"] == "FAILED"
+        assert state["error"]["code"] == "UNKNOWN_OR_INACTIVE_OPTION"
+        assert "private-debug" not in state["error"]["message"]
+        assert len(calls) == 2
+    finally:
+        app.state.provider_transport = original

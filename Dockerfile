@@ -10,6 +10,8 @@ RUN python -m venv /opt/test-venv && /opt/test-venv/bin/pip install --no-cache-d
 COPY pyproject.toml ./
 COPY app ./app
 COPY tests ./tests
+COPY migrations ./migrations
+COPY alembic.ini ./
 RUN /opt/test-venv/bin/ruff check . && /opt/test-venv/bin/ruff format --check . && /opt/test-venv/bin/python -m pytest -q
 
 FROM python:3.12-slim AS runtime
@@ -18,6 +20,8 @@ RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home a
 WORKDIR /app
 COPY --from=test /opt/venv /opt/venv
 COPY --from=test /app/app ./app
+COPY --from=test /app/migrations ./migrations
+COPY --from=test /app/alembic.ini ./alembic.ini
 USER 10001:10001
 EXPOSE 8080
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

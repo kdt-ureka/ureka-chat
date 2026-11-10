@@ -1,6 +1,8 @@
+import logging
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,9 +13,43 @@ class Settings(BaseSettings):
         env_file=Path(__file__).resolve().parents[1] / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
+    ai_mode: str = "disabled"
+    ai_api_key: SecretStr = SecretStr("")
+    ai_base_url: str = "https://generativelanguage.googleapis.com"
+    ai_interpret_model: str = "gemini-3.1-flash-lite"
+    ai_answer_model: str = "gemini-3.1-flash-lite"
+    ai_persona_model: str = "gemini-3.1-flash-lite"
+    ai_max_attempts: int = Field(default=3, ge=1, le=4)
+
     service_name: str = "ureka-chat"
+    database_url: str = ""
+    auth_contract_mode: str = "jwt"
+    api_docs_enabled: bool = False
+    jwt_public_key: str = ""
+    jwt_public_key_file: str = ""
+    jwt_issuer: str = "ureka-auth"
+    internal_service_token: str = Field(default="", validation_alias="INTERNAL_SERVICE_TOKEN")
+    recommend_base_url: str = "http://recommend:8080"
+    content_base_url: str = "http://content:8080"
+
+    legacy_internal_token: str = Field(
+        default="", validation_alias="INTERNAL_TOKEN", exclude=True, repr=False
+    )
+
+    @model_validator(mode="after")
+    def use_legacy_internal_token(self) -> "Settings":
+        if (
+            "internal_service_token" not in self.model_fields_set
+            and "legacy_internal_token" in self.model_fields_set
+        ):
+            self.internal_service_token = self.legacy_internal_token
+            logging.getLogger(__name__).warning(
+                "INTERNAL_TOKEN is deprecated; use INTERNAL_SERVICE_TOKEN instead"
+            )
+        return self
 
 
 @lru_cache
