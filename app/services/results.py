@@ -146,7 +146,14 @@ async def resolve_result(
                         )
             except (KeyError, TypeError, ValueError):
                 raise bad_provider() from None
-    answer_input = {**context, "mode": mode, "cards": cards, "evidence": picks}
+    answer_input = {
+        **context,
+        "mode": mode,
+        "cards": cards,
+        "evidence": picks,
+        "verifiedContentIds": [card["content"]["contentId"] for card in cards] if cards is not None else None,
+        "recommendationCount": len(cards) if cards is not None else 0,
+    }
     answer = await generate(app, "answer", answer_input, Answer, deadline)
     stages["answer"] = answer.pop("execution")
     if not answer["replyText"].strip():

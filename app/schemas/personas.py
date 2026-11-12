@@ -1,4 +1,6 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+import unicodedata
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Preferences(BaseModel):
@@ -21,4 +23,23 @@ class EditedPreferences(Preferences):
 
 class PreferenceEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    preferences: EditedPreferences
+    name: str | None = Field(default=None, min_length=1, max_length=20)
+    preferences: EditedPreferences | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def normalize_name(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if "\n" in value or "\r" in value:
+            raise ValueError("Name must not contain line breaks")
+        value = unicodedata.normalize("NFC", value).strip()
+        if not 1 <= len(value) <= 20:
+            raise ValueError("Name must contain 1 to 20 characters")
+        return value
+
+    @model_validator(mode="after")
+    def nonempty_patch(self) -> "PreferenceEdit":
+        if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Provide name or preferences without explicit null")
+        return self

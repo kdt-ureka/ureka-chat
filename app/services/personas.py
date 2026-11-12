@@ -29,12 +29,15 @@ def serialize_persona(row: RowMapping) -> JsonObject:
     }
 
 
-async def owned_persona(connection: AsyncConnection, actor: Actor, identity: str) -> RowMapping:
+async def owned_persona(
+    connection: AsyncConnection, actor: Actor, identity: str, *, for_update: bool = False
+) -> RowMapping:
     row = (
         (
             await connection.execute(
                 text(
                     "SELECT * FROM chat.personas WHERE persona_id=:id AND (kind='SYSTEM' OR owner_actor_id=:actor)"
+                    + (" FOR UPDATE" if for_update else "")
                 ),
                 {"id": identity, "actor": actor.actor_id},
             )
@@ -148,19 +151,27 @@ async def save_otts(conn: AsyncConnection, actor: Actor, providers: list[str]) -
 
 async def edit_preferences(app: FastAPI, actor: Actor, identity: str, body: PreferenceEdit) -> JsonObject:
     require_member(actor)
-    await validate_preferences(app, body.preferences)
+    if body.preferences is not None:
+        await validate_preferences(app, body.preferences)
     async with database() as conn:
         await ensure_actor(conn, actor)
-        persona = await owned_persona(conn, actor, identity)
+        persona = await owned_persona(conn, actor, identity, for_update=True)
         if persona["kind"] != "CUSTOM":
             raise not_found()
-        prefs = body.preferences.model_dump()
-        if "eraIds" not in body.preferences.model_fields_set:
-            prefs["eraIds"] = persona["definition"].get("preferences", {}).get("eraIds", [])
-        definition = {**persona["definition"], "preferences": prefs}
+        definition = dict(persona["definition"])
+        if body.preferences is not None:
+            prefs = body.preferences.model_dump()
+            if "eraIds" not in body.preferences.model_fields_set:
+                prefs["eraIds"] = definition.get("preferences", {}).get("eraIds", [])
+            definition["preferences"] = prefs
+            await save_otts(conn, actor, prefs["ottProviderIds"])
+        name = body.name if body.name is not None else persona["display_name"]
+        if body.name is not None:
+            definition["name"] = name
         await conn.execute(
-            text("UPDATE chat.personas SET definition=CAST(:definition AS jsonb) WHERE persona_id=:id"),
-            {"definition": json.dumps(definition), "id": identity},
+            text(
+                "UPDATE chat.personas SET display_name=:name,definition=CAST(:definition AS jsonb) WHERE persona_id=:id"
+            ),
+            {"name": name, "definition": json.dumps(definition), "id": identity},
         )
-        await save_otts(conn, actor, prefs["ottProviderIds"])
         return {"persona": serialize_persona(await owned_persona(conn, actor, identity))}
