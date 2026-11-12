@@ -241,7 +241,7 @@ def test_answer_missing_items_exhausts_configured_budget(ai_app, monkeypatch, at
     assert len(calls) == attempts
 
 
-def test_chat_answer_rejects_recommendations(ai_app):
+def test_chat_answer_rejects_nonempty_recommendations(ai_app):
     calls = []
 
     def transport(request):
@@ -257,7 +257,9 @@ def test_chat_answer_rejects_recommendations(ai_app):
                                     "text": json.dumps(
                                         {
                                             "replyText": "hello",
-                                            "recommendations": [] if len(calls) == 1 else None,
+                                            "recommendations": [{"contentId": "invented", "reason": "wrong"}]
+                                            if len(calls) == 1
+                                            else None,
                                         }
                                     )
                                 }
@@ -311,3 +313,55 @@ def test_invalid_answer_does_not_reset_deadline(ai_app, monkeypatch):
         )
     assert error.value.code == "AI_TIMEOUT"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("recommendations", [None, [], "omitted"])
+def test_chat_empty_recommendations_normalize_without_retry(ai_app, recommendations):
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        value = {"replyText": "안녕하세요", "recommendations": recommendations}
+        if recommendations == "omitted":
+            del value["recommendations"]
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    value = asyncio.run(
+        generate(
+            ai_app,
+            "answer",
+            {"mode": "CHAT", "cards": None},
+            Answer,
+            datetime.now(timezone.utc) + timedelta(seconds=15),
+        )
+    )
+    assert value["recommendations"] is None
+    assert value["execution"]["attempts"] == len(calls) == 1
+
+
+def test_rag_missing_recommendations_remains_an_error(ai_app):
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        value = {"replyText": "missing"}
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    with pytest.raises(DomainError) as error:
+        asyncio.run(
+            generate(
+                ai_app,
+                "answer",
+                {"mode": "RAG", "cards": []},
+                Answer,
+                datetime.now(timezone.utc) + timedelta(seconds=15),
+            )
+        )
+    assert error.value.code == "AI_UPSTREAM_ERROR"
+    assert len(calls) == 3
