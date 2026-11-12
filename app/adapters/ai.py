@@ -36,7 +36,7 @@ class AnswerPick(BaseModel):
 class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     replyText: str = Field(min_length=1)
-    recommendations: list[AnswerPick] | None
+    recommendations: list[AnswerPick] | None = None
 
 
 class PersonaProfile(BaseModel):
@@ -47,12 +47,17 @@ class PersonaProfile(BaseModel):
 
 
 def validate_answer(value: JsonObject, data: JsonObject) -> None:
-    """Validate against verified cards before accepting an AI attempt as successful."""
+    """Normalize empty CHAT recommendations and validate before accepting an AI attempt."""
     if not value["replyText"].strip():
         raise ValueError("Blank reply")
-    reasons = value["recommendations"]
     cards = data.get("cards")
+    if cards is None and data.get("mode") == "CHAT":
+        value.setdefault("recommendations", None)
+    reasons = value["recommendations"]
     if cards is None:
+        if data.get("mode") == "CHAT" and reasons == []:
+            value["recommendations"] = None
+            return
         if reasons is not None:
             raise ValueError("CHAT must not recommend contents")
         return

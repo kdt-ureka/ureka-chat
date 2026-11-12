@@ -2,6 +2,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from app.main import app
 from tests.integration.test_chat_flow import create_custom
@@ -353,3 +354,53 @@ def test_zero_candidates_complete_with_empty_recommendation(flow):
         "data"
     ]["chatRequest"]
     assert state["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize("omit_recommendations", [False, True])
+def test_chat_empty_recommendations_complete_and_restore_null(flow, omit_recommendations):
+    client, headers, _, _, result, searches = flow
+    persona = create_custom(flow)
+    result["recommendations"] = None
+    result["replyText"] = "안녕하세요"
+    original = app.state.ai_transport
+    answers = []
+
+    def ai(request):
+        response = original.handle_request(request)
+        stage = json.loads(request.content)["systemInstruction"]["parts"][0]["text"].splitlines()[0]
+        if stage == "answer-v1":
+            answers.append(request)
+            raw = response.json()
+            value = json.loads(raw["candidates"][0]["content"]["parts"][0]["text"])
+            value["recommendations"] = []
+            if omit_recommendations:
+                del value["recommendations"]
+            raw["candidates"][0]["content"]["parts"][0]["text"] = json.dumps(value)
+            return httpx.Response(200, json=raw)
+        return response
+
+    app.state.ai_transport = httpx.MockTransport(ai)
+    try:
+        response = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "안녕"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert "event: done" in response.text
+        assert "event: result" not in response.text
+        assert "event: error" not in response.text
+        assert not searches
+        assert len(answers) == 1
+        chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        state = client.get(
+            f"/api/chat/v1/chat-requests/{chunks[0]['chatRequestId']}", headers=headers
+        ).json()["data"]["chatRequest"]
+        assert state["status"] == "COMPLETED"
+        assert state["assistantMessage"]["recommendation"] is None
+        conversation = state["conversationId"]
+        messages = client.get(f"/api/chat/v1/conversations/{conversation}/messages", headers=headers).json()[
+            "data"
+        ]["items"]
+        assert next(item for item in messages if item["role"] == "ASSISTANT")["recommendation"] is None
+    finally:
+        app.state.ai_transport = original
