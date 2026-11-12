@@ -273,3 +273,83 @@ def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
         assert len(calls) == 2
     finally:
         app.state.provider_transport = original
+
+
+def test_partial_answer_retries_only_answer_and_saves_all_three(flow):
+    import psycopg
+
+    client, headers, _, url, result, searches = flow
+    persona = create_custom(flow)
+    ids = [str(uuid4()) for _ in range(3)]
+    result["recommendations"] = [{"contentId": x, "reason": "evidence"} for x in ids]
+    original_provider, original_ai = app.state.provider_transport, app.state.ai_transport
+    counts = {"interpret": 0, "answer": 0}
+
+    def provider(request):
+        if request.url.path == "/internal/v1/contents":
+            template = original_provider.handle_request(request).json()["items"][0]
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {**template, "content": {**template["content"], "contentId": identity}}
+                        for identity in ids
+                    ]
+                },
+            )
+        return original_provider.handle_request(request)
+
+    def ai(request):
+        payload = json.loads(request.content)
+        stage = payload["systemInstruction"]["parts"][0]["text"].splitlines()[0]
+        if stage == "interpret-v1":
+            counts["interpret"] += 1
+        if stage == "answer-v1":
+            counts["answer"] += 1
+            data = json.loads(payload["contents"][0]["parts"][0]["text"])
+            assert [x["content"]["contentId"] for x in data["cards"]] == ids
+            if counts["answer"] == 1:
+                value = {"replyText": "partial", "recommendations": [{"contentId": ids[0], "reason": "one"}]}
+                return httpx.Response(
+                    200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+                )
+        return original_ai.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    app.state.ai_transport = httpx.MockTransport(ai)
+    try:
+        response = client.post(
+            f"/api/chat/v1/personas/{persona}/chat-requests",
+            json={"text": "추천"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert "event: done" in response.text
+        assert "event: error" not in response.text
+        assert counts == {"interpret": 1, "answer": 2}
+        assert len(searches) == 1
+        with psycopg.connect(url) as conn:
+            saved = conn.execute("SELECT payload FROM chat.messages WHERE role='ASSISTANT'").fetchone()[0]
+        assert [x["content"]["contentId"] for x in saved["recommendation"]["items"]] == ids
+        assert saved["executionVersions"]["answer"]["attempts"] == 2
+    finally:
+        app.state.provider_transport, app.state.ai_transport = original_provider, original_ai
+
+
+def test_zero_candidates_complete_with_empty_recommendation(flow):
+    client, headers, _, _, result, searches = flow
+    persona = create_custom(flow)
+    result["recommendations"] = []
+    result["replyText"] = "결과가 없습니다. 조건을 바꿔 주세요."
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": "추천"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in response.text
+    assert "event: error" not in response.text
+    assert len(searches) == 1
+    chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    state = client.get(f"/api/chat/v1/chat-requests/{chunks[0]['chatRequestId']}", headers=headers).json()[
+        "data"
+    ]["chatRequest"]
+    assert state["status"] == "COMPLETED"

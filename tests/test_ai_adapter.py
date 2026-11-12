@@ -163,3 +163,151 @@ def test_external_ai_omits_internal_trace_and_records_usage(ai_app, monkeypatch)
     ai_app.state.ai_transport = httpx.MockTransport(transport)
     asyncio.run(generate(ai_app, "answer", {}, Answer, datetime.now(timezone.utc) + timedelta(seconds=15)))
     assert recorded == [("answer", "success", 2, {"input": 10, "output": 3, "total": 15})]
+
+
+@pytest.mark.parametrize("invalid", ["missing", "duplicate", "unknown", "blank", "null", "blank_reply"])
+def test_answer_semantic_error_retries_with_one_budget(ai_app, invalid):
+    ids = ["first", "second", "third"]
+    good = [{"contentId": identity, "reason": "verified reason"} for identity in ids]
+    wrong = {
+        "missing": good[:1],
+        "duplicate": [good[0], good[0], good[2]],
+        "unknown": [*good[:2], {"contentId": "invented", "reason": "wrong"}],
+        "blank": [{"contentId": identity, "reason": "  "} for identity in ids],
+        "null": None,
+        "blank_reply": good,
+    }[invalid]
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        value = {
+            "replyText": "  " if invalid == "blank_reply" and len(calls) == 2 else "answer",
+            "recommendations": wrong if len(calls) == 2 else good,
+        }
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    result = asyncio.run(
+        generate(
+            ai_app,
+            "answer",
+            {"mode": "RAG", "cards": [{"content": {"contentId": x}} for x in ids]},
+            Answer,
+            datetime.now(timezone.utc) + timedelta(seconds=15),
+        )
+    )
+    assert len(calls) == result["execution"]["attempts"] == 3
+    assert result["recommendations"] == good
+
+
+@pytest.mark.parametrize("attempts", [3, 4])
+def test_answer_missing_items_exhausts_configured_budget(ai_app, monkeypatch, attempts):
+    monkeypatch.setenv("AI_MAX_ATTEMPTS", str(attempts))
+    get_settings.cache_clear()
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": json.dumps({"replyText": "partial", "recommendations": []})}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    with pytest.raises(DomainError) as error:
+        asyncio.run(
+            generate(
+                ai_app,
+                "answer",
+                {"mode": "RAG", "cards": [{"content": {"contentId": "expected"}}]},
+                Answer,
+                datetime.now(timezone.utc) + timedelta(seconds=15),
+            )
+        )
+    assert error.value.code == "AI_UPSTREAM_ERROR"
+    assert len(calls) == attempts
+
+
+def test_chat_answer_rejects_recommendations(ai_app):
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "replyText": "hello",
+                                            "recommendations": [] if len(calls) == 1 else None,
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    value = asyncio.run(
+        generate(
+            ai_app,
+            "answer",
+            {"mode": "CHAT", "cards": None},
+            Answer,
+            datetime.now(timezone.utc) + timedelta(seconds=15),
+        )
+    )
+    assert value["recommendations"] is None
+    assert len(calls) == 2
+
+
+def test_invalid_answer_does_not_reset_deadline(ai_app, monkeypatch):
+    import app.adapters.ai as adapter
+
+    start = datetime.now(timezone.utc)
+    deadline = start + timedelta(seconds=15)
+    clock = [start]
+    calls = []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return clock[0]
+
+    def transport(request):
+        calls.append(request)
+        clock[0] = deadline + timedelta(seconds=1)
+        value = {"replyText": "partial", "recommendations": []}
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    monkeypatch.setattr(adapter, "datetime", Clock)
+    ai_app.state.ai_transport = httpx.MockTransport(transport)
+    with pytest.raises(DomainError) as error:
+        asyncio.run(
+            generate(ai_app, "answer", {"cards": [{"content": {"contentId": "expected"}}]}, Answer, deadline)
+        )
+    assert error.value.code == "AI_TIMEOUT"
+    assert len(calls) == 1
