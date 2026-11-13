@@ -115,6 +115,10 @@ python -m app.worker
 - 일반 대화: chat 해석AI → chat 답변AI. recommend를 호출하지 않습니다.
 - 추천 대화: chat 해석AI → recommend 검색 후보 → content 상세 → chat 답변AI.
 - 장르 추천: 의도가 명시돼 해석AI를 생략합니다. 페르소나 생성도 chat AI가 담당합니다.
+
+해석 요청은 [Gemini 구조화 응답](https://ai.google.dev/gemini-api/docs/structured-output)의 `responseJsonSchema`로 조건 자료형을 지정합니다. `excludeWatched`는 boolean이며 배열·문자열·null을 허용하지 않습니다. 서버의 엄격한 검증도 유지합니다. 실패하면 허용된 필드명·오류 종류·기대/실제 자료형만 다음 시도에 전달합니다. HTTP/형식/검증 오류는 같은 시도 예산과 전체 15초 기한을 공유합니다.
+
+API와 worker는 `app.ai` 로거에 JSON `ai_attempt` 기록을 남깁니다. `requestId`는 HTTP 추적 번호, `chatRequestId`는 채팅 접수 번호이며 두 번호로 해석·답변의 시도와 최종 상태를 연결할 수 있습니다. 페르소나 생성 등 채팅 접수 전 AI 호출의 `chatRequestId`는 null입니다. 단계·모델·프롬프트 버전·시도·HTTP 상태·결과와 검증 오류 라벨만 기록하고, 질문/답변 원문·실제 잘못된 값·토큰·actor ID·알 수 없는 추가 필드명은 출력하지 않습니다. 검증 오류는 최대 8개이며 허용되지 않은 필드명은 `unknown_field`로 대체합니다. 이 기록은 도입 후 요청의 추적용으로, 기존 실패의 원인을 소급 복원하지는 못합니다.
 - recommend는 `recommend-search-v2` 계약의 candidates/evidence/metadata를 반환해야 합니다. 구 replyText/responseType 응답은 거절합니다. 실제 recommend가 새 계약을 지원하기 전까지 실제 검색 통합은 완료되지 않은 상태입니다.
 - 후보 밖의 ID·중복·빈 답변을 거절하며 링크·상세는 content에서 조회한 값만 사용합니다. 완성 답변을 검증·저장한 뒤 SSE로 보내며 토큰 스트리밍을 구현한 것으로 표시하지 않습니다.
 - 접수 후 전체15초 안에서 처리합니다. 외부 AI 실패만 기본 최대3회 시도하며 AI_MAX_ATTEMPTS를 명시적으로4로 설정하면 최대4회입니다. 최초 시도를 포함하고 성공 즉시 종료합니다. DB·recommend HTTP 전체를 이 횟수로 재시도하지 않습니다. SDK 없이 HTTPX를 사용해 숨은 SDK 재시도를 피합니다.

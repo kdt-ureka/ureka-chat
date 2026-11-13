@@ -16,7 +16,7 @@ from app.repositories.database import database
 from app.services.cleanup import cleanup_subject
 from app.services.idempotency import finish_key
 from app.services.results import resolve_result, save_result
-from app.tracing import current_request_id
+from app.tracing import current_chat_request_id, current_request_id
 from app.types import WorkerJob
 
 
@@ -99,6 +99,7 @@ async def run_once(app: FastAPI) -> bool:
         await finish_failure(job, "AI_TIMEOUT", "답변 생성 시간이 초과되었습니다")
         return True
     trace_token = current_request_id.set(job["snapshot"]["providerInput"]["requestId"])
+    chat_trace_token = current_chat_request_id.set(job["id"])
     try:
         async with asyncio.timeout(remaining):
             result, cards = await resolve_result(app, job["snapshot"], job["deadline"], job["actor"])
@@ -182,6 +183,7 @@ async def run_once(app: FastAPI) -> bool:
     except Exception:
         await finish_failure(job, "INTERNAL_ERROR", "일시적인 오류가 발생했습니다")
     finally:
+        current_chat_request_id.reset(chat_trace_token)
         current_request_id.reset(trace_token)
     return True
 
