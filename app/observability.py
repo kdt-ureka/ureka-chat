@@ -7,12 +7,14 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 from starlette.responses import Response
 
+from app.ai_diagnostics import configure_ai_logging
 from app.api.routes import internal_auth
 from app.llm_metrics import render
 from app.repositories.database import database
 
 
 def install_observability(app: FastAPI) -> None:
+    configure_ai_logging()
     # Bounded labels; never put actor IDs, tokens, URLs or request bodies in metrics.
     requests = Counter()
     seconds = Counter()

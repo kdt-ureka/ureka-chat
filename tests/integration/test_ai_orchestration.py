@@ -404,3 +404,52 @@ def test_chat_empty_recommendations_complete_and_restore_null(flow, omit_recomme
         assert next(item for item in messages if item["role"] == "ASSISTANT")["recommendation"] is None
     finally:
         app.state.ai_transport = original
+
+
+def test_interpret_correction_logs_correlate_each_worker_request(flow, caplog):
+    import logging
+
+    client, headers, *_ = flow
+    persona = create_custom(flow)
+    original = app.state.ai_transport
+    invalid = [True]
+
+    def ai(request):
+        payload = json.loads(request.content)
+        if payload["systemInstruction"]["parts"][0]["text"].startswith("interpret-v1") and invalid[0]:
+            invalid[0] = False
+            value = {"intent": "RAG", "query": "search", "conditions": {"excludeWatched": []}}
+            return httpx.Response(
+                200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+            )
+        return original.handle_request(request)
+
+    app.state.ai_transport = httpx.MockTransport(ai)
+    caplog.set_level(logging.INFO, logger="app.ai")
+    caplog.clear()
+    try:
+        ids = []
+        for trace in ["interpret-trace-first", "interpret-trace-second"]:
+            response = client.post(
+                f"/api/chat/v1/personas/{persona}/chat-requests",
+                json={"text": "private-user-input"},
+                headers={**headers, "X-Request-Id": trace, "Idempotency-Key": str(uuid4())},
+            )
+            assert "event: done" in response.text
+            frames = [
+                json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")
+            ]
+            identity = frames[0]["chatRequestId"]
+            ids.append(identity)
+            records = [json.loads(r.message) for r in caplog.records if r.name == "app.ai"]
+            linked = [r for r in records if r["requestId"] == trace]
+            assert linked
+            assert all(r["chatRequestId"] == identity for r in linked)
+            assert len([r for r in linked if r["stage"] == "interpret"]) == (
+                2 if trace.endswith("first") else 1
+            )
+            assert len([r for r in linked if r["stage"] == "answer"]) == 1
+        assert ids[0] != ids[1]
+        assert "private-user-input" not in caplog.text
+    finally:
+        app.state.ai_transport = original

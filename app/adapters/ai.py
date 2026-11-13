@@ -12,9 +12,11 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app import llm_metrics
+from app.ai_diagnostics import log_attempt, validation_details
 from app.config import get_settings
 from app.errors import DomainError
 from app.schemas.chat import Conditions
+from app.tracing import request_id
 from app.types import JsonObject
 
 logger = logging.getLogger(__name__)
@@ -90,12 +92,19 @@ async def _generate(
     prompt = (Path(__file__).parents[1] / "prompts" / (version + ".txt")).read_text()
     last = DomainError(502, "AI_UPSTREAM_ERROR", "")
     retry_correction = {}
+    trace = request_id()
+    generation_config = {"temperature": 0, "responseMimeType": "application/json"}
+    if schema is Interpretation:
+        response_schema = Interpretation.model_json_schema()
+        response_schema["required"] = ["intent", "query", "conditions"]
+        generation_config["responseJsonSchema"] = response_schema
     async with httpx.AsyncClient(
         base_url=settings.ai_base_url,
         transport=getattr(app.state, "ai_transport", None),
         headers={"x-goog-api-key": settings.ai_api_key.get_secret_value()},
     ) as client:
         for attempt in range(1, settings.ai_max_attempts + 1):
+            status = None
             try:
                 async with asyncio.timeout(remaining(deadline)):
                     stats["attempts"] += 1
@@ -111,17 +120,11 @@ async def _generate(
                                     ],
                                 }
                             ],
-                            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
+                            "generationConfig": generation_config,
                         },
                         timeout=remaining(deadline),
                     )
-                logger.info(
-                    "ai_attempt stage=%s model=%s attempt=%d status=%d",
-                    stage,
-                    model,
-                    attempt,
-                    response.status_code,
-                )
+                status = response.status_code
                 try:
                     raw_usage = response.json()
                 except (ValueError, RecursionError):
@@ -130,12 +133,15 @@ async def _generate(
                     llm_metrics.add_usage(stats["usage"], raw_usage.get("usageMetadata"))
                 if response.status_code in {429, 500, 502, 503, 504}:
                     last = DomainError(503, "AI_UNAVAILABLE", "")
+                    log_attempt(trace, stage, model, version, attempt, status, "http_error")
                     continue
                 if response.status_code != 200:
+                    log_attempt(trace, stage, model, version, attempt, status, "http_error")
                     raise DomainError(502, "AI_UPSTREAM_ERROR", "")
                 raw = response.json()
                 candidate = raw["candidates"][0]
                 if candidate.get("finishReason") not in {None, "STOP"}:
+                    log_attempt(trace, stage, model, version, attempt, status, "finish_error")
                     raise DomainError(502, "AI_UPSTREAM_ERROR", "")
                 output = "".join(
                     part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought")
@@ -149,17 +155,38 @@ async def _generate(
                     "attempts": attempt,
                     "usage": raw.get("usageMetadata", {}),
                 }
+                log_attempt(trace, stage, model, version, attempt, status, "success")
                 return value
             except (httpx.TimeoutException, TimeoutError):
-                logger.info("ai_attempt stage=%s model=%s attempt=%d status=timeout", stage, model, attempt)
+                log_attempt(trace, stage, model, version, attempt, status, "timeout")
                 last = DomainError(504, "AI_TIMEOUT", "")
             except httpx.TransportError:
-                logger.info(
-                    "ai_attempt stage=%s model=%s attempt=%d status=transport_error", stage, model, attempt
-                )
+                log_attempt(trace, stage, model, version, attempt, status, "transport_error")
                 last = DomainError(503, "AI_UNAVAILABLE", "")
-            except (ValueError, KeyError, IndexError, TypeError, ValidationError):
-                if schema is Answer:
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                errors = (
+                    validation_details(exc)
+                    if isinstance(exc, ValidationError) and schema is Interpretation
+                    else []
+                )
+                log_attempt(trace, stage, model, version, attempt, status, "validation_error", errors)
+                if schema is Interpretation:
+                    retry_correction = {
+                        "outputCorrection": "The previous response failed validation. Correct the listed fields "
+                        "to match responseJsonSchema. Omit conditions that the user did not specify; "
+                        "excludeWatched must be true or false, never an array or null. "
+                        "Return the complete intent/query/conditions object without commentary.",
+                        "validationErrors": errors
+                        or [
+                            {
+                                "field": "$",
+                                "errorType": "invalid_response",
+                                "expectedType": "object",
+                                "actualType": "unknown",
+                            }
+                        ],
+                    }
+                elif schema is Answer:
                     retry_correction = {
                         "outputCorrection": "Previous output failed validation. Follow the exact verifiedContentIds "
                         "and recommendationCount; use one nonblank reason per ID, or null for CHAT. "
