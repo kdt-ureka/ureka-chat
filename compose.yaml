@@ -85,7 +85,10 @@ services:
     command: [python, -m, uvicorn, app.main:app, --host, 0.0.0.0, --port, '8080']
   worker:
     image: ureka-chat-dev:test
-    environment: *app-env
+    environment:
+      <<: *app-env
+      CHAT_WORKER_POLL_INTERVAL_SECONDS: ${CHAT_WORKER_POLL_INTERVAL_SECONDS:-0.5}
+      CHAT_WORKER_MAINTENANCE_INTERVAL_SECONDS: ${CHAT_WORKER_MAINTENANCE_INTERVAL_SECONDS:-5}
     volumes:
       - local-public:/fixtures-public:ro
     depends_on:

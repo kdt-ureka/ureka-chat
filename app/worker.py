@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.adapters.auth import Actor
+from app.config import get_settings
 from app.errors import MESSAGES, DomainError
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
@@ -228,10 +229,15 @@ async def maintenance() -> None:
 async def main() -> None:
     from app.main import app
 
+    settings = get_settings()
+    clock = asyncio.get_running_loop().time
+    next_maintenance = clock()
     while True:
-        await maintenance()
+        if clock() >= next_maintenance:
+            await maintenance()
+            next_maintenance = clock() + settings.chat_worker_maintenance_interval_seconds
         if not await run_once(app):
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(settings.chat_worker_poll_interval_seconds)
 
 
 if __name__ == "__main__":
