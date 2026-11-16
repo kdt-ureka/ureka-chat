@@ -170,3 +170,119 @@ def test_inflight_recommend_is_cancelled_at_reserved_deadline(setup, monkeypatch
         asyncio.run(resolve_result(app, snap, datetime.now(timezone.utc) + timedelta(seconds=2.05)))
     assert exc.value.code == "AI_TIMEOUT" and len(calls) == 1
     assert time.monotonic() - started < 0.25, "RAG-INFLIGHT-DEADLINE"
+
+
+@pytest.fixture
+def watched_db(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import app.services.rag_result as service
+
+    queries, watched = [], []
+
+    class Connection:
+        async def execute(self, statement, params):
+            queries.append((str(statement), params))
+            return SimpleNamespace(scalars=lambda: iter(watched))
+
+    @asynccontextmanager
+    async def database():
+        yield Connection()
+
+    monkeypatch.setattr(service, "database", database)
+    return queries, watched
+
+
+def test_confirmed_watched_is_excluded_before_recommend(setup, watched_db):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    queries, watched = watched_db
+    first, second = sorted([str(uuid4()), str(uuid4())])
+    watched.extend([second, first])
+    snap["providerInput"]["excludedContentIds"] = [first]
+    snap["finalOverrides"] = {"excludeWatched": True}
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    asyncio.run(resolve_result(app, snap, actor=actor))
+    body = json.loads(calls[0].content)
+    assert body["excludedContentIds"] == [first, second], "RAG-CONFIRMED-WATCHED-PREFILTER"
+    assert queries[0][1]["actor"] == actor.actor_id
+    assert "actor_id=:actor" in queries[0][0]
+    assert actor.actor_id not in calls[0].content.decode()
+    assert snap["providerInput"]["excludedContentIds"] == [first]
+
+
+@pytest.mark.parametrize("override", [None, False])
+def test_unconfirmed_watched_is_not_prematurely_excluded(setup, watched_db, override):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    queries, watched = watched_db
+    watched.append(str(uuid4()))
+    snap["screenConditions"] = {"excludeWatched": True}
+    snap["previousInterpretation"] = rag_response(effective={"excludeWatched": True})["interpretation"]
+    if override is not None:
+        snap["finalOverrides"] = {"excludeWatched": override}
+    asyncio.run(resolve_result(app, snap, actor=Actor(str(uuid4()), "MEMBER", str(uuid4()), None)))
+    assert json.loads(calls[0].content)["excludedContentIds"] == [], "RAG-UNCONFIRMED-WATCHED-PRIORITY"
+    assert not queries, "RAG-UNCONFIRMED-WATCHED-PRIORITY"
+
+
+@pytest.mark.parametrize("count", [1000, 1001])
+def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    _, watched = watched_db
+    watched.extend(str(uuid4()) for _ in range(count - 1))
+    snap["providerInput"]["excludedContentIds"] = [str(uuid4())]
+    snap["finalOverrides"] = {"excludeWatched": True}
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    if count == 1000:
+        asyncio.run(resolve_result(app, snap, actor=actor))
+        assert len(json.loads(calls[0].content)["excludedContentIds"]) == 1000, "RAG-EXCLUSION-CAP"
+    else:
+        try:
+            asyncio.run(resolve_result(app, snap, actor=actor))
+        except DomainError as exc:
+            assert exc.status == 400 and not calls, "RAG-EXCLUSION-CAP"
+        else:
+            pytest.fail("RAG-EXCLUSION-CAP")
+
+
+def test_m5_uses_fixed_fallback_headline(setup):
+    app, _, snap, response = setup
+    identity = str(uuid4())
+    response.clear()
+    response.update(
+        rag_response(
+            [{"contentId": identity, "reason": "안전 대체 이유", "evidence": ["overview"]}], generated=False
+        )
+    )
+
+    def provider(request):
+        return httpx.Response(
+            200,
+            json=response
+            if request.method == "POST"
+            else {"items": [{"content": {"contentId": identity, "title": "합성 작품"}}]},
+        )
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    result, _ = asyncio.run(resolve_result(app, snap))
+    assert result["replyText"].startswith("요청 조건에 가까운 작품이에요."), "RAG-M5-HEADLINE"
+    assert result["aiGenerated"] is False
+
+
+@pytest.mark.parametrize("stage", ["interpret", "embedding", "search", "generate", "backfill", "rerank"])
+def test_execution_stage_allowlist(setup, stage):
+    app, _, snap, response = setup
+    response["metadata"]["execution"] = {stage: {"attempts": 1}}
+    try:
+        asyncio.run(resolve_result(app, snap))
+        accepted = True
+    except DomainError as exc:
+        assert exc.status == 502
+        accepted = False
+    assert accepted == (stage != "rerank"), "RAG-EXECUTION-STAGE-ALLOWLIST"

@@ -20,12 +20,26 @@ from app.services.usage import KST
 from app.types import InputSnapshot, JsonObject
 
 M1 = "조건에 맞는 작품을 찾지 못했어요."
+M5 = "요청 조건에 가까운 작품이에요."
 M3 = "콘텐츠 추천을 찾아 드리는 일만 할 수 있어요. 어떤 기분이나 상황인지 알려주세요."
 TITLE_UNAVAILABLE = "제목으로 작품을 찾는 기능은 아직 준비 중이에요. 원하는 분위기나 조건을 알려주세요."
 
 
 def bad_response() -> DomainError:
     return DomainError(502, "AI_UPSTREAM_ERROR", "")
+
+
+async def watched_content_ids(actor: Actor, limit: int | None = None) -> set[str]:
+    async with database() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT content_id FROM chat.watch_click_summaries WHERE actor_id=:actor ORDER BY content_id LIMIT :limit"
+                ),
+                {"actor": actor.actor_id, "limit": limit},
+            )
+        ).scalars()
+        return {str(identity) for identity in rows}
 
 
 async def resolve_rag_result(
@@ -48,6 +62,19 @@ async def resolve_rag_result(
     conditions = deepcopy(snapshot.get("screenConditions", {}))
     if genre:
         conditions["genreIds"] = context["preferences"]["genreIds"]
+    excluded = set(context["excludedContentIds"])
+    confirmed_watched = None
+    if snapshot.get("finalOverrides", {}).get("excludeWatched") is True:
+        if actor is None:
+            raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다")
+        try:
+            async with asyncio.timeout(remaining(recommend_deadline)):
+                confirmed_watched = await watched_content_ids(actor, limit=1001)
+        except TimeoutError:
+            raise DomainError(504, "AI_TIMEOUT", "") from None
+        excluded.update(confirmed_watched)
+    if len(excluded) > 1000:
+        raise DomainError(400, "COMMON_INVALID_INPUT", "제외 작품은 최대 1000개까지 전달할 수 있습니다")
     body = {
         "contractVersion": "recommend-rag-v1",
         "requestId": context["requestId"],
@@ -58,7 +85,7 @@ async def resolve_rag_result(
         "conditions": conditions,
         "finalOverrides": snapshot.get("finalOverrides", {}),
         "previousInterpretation": previous,
-        "excludedContentIds": context["excludedContentIds"],
+        "excludedContentIds": sorted(excluded),
         "targetCount": 3,
     }
     try:
@@ -80,16 +107,10 @@ async def resolve_rag_result(
         raise bad_response() from None
     state = response.interpretation.model_dump(exclude_unset=True)
     effective = state["effectiveConditions"]
-    excluded = set(context["excludedContentIds"])
     if effective.get("excludeWatched") and actor is not None:
-        async with database() as conn:
-            rows = (
-                await conn.execute(
-                    text("SELECT content_id FROM chat.watch_click_summaries WHERE actor_id=:actor"),
-                    {"actor": actor.actor_id},
-                )
-            ).scalars()
-            excluded.update(str(x) for x in rows)
+        excluded.update(
+            confirmed_watched if confirmed_watched is not None else await watched_content_ids(actor)
+        )
     cards = None
     if response.responseType == "RECOMMEND":
         cards = []
@@ -139,7 +160,7 @@ async def resolve_rag_result(
     elif response.responseType == "CLARIFY":
         reply = response.notice
     else:
-        reply = "조건에 맞는 작품을 골랐어요." if cards else M1
+        reply = (M5 if response.messageCode == "M5" else "조건에 맞는 작품을 골랐어요.") if cards else M1
         if response.notice:
             reply += " " + response.notice
         if cards is not None and len(cards) < len(response.recommendations or []):

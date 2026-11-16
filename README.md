@@ -71,7 +71,7 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 
 추천 item은 `{content, reason, watchProviders, externalRating}`의 중첩 구조입니다. 평점이 없으면 null을 유지합니다. 공개 시간은 +09:00으로 보내고 DB는 UTC로 유지합니다. 기존 로컬 snapshot의 평탄한 카드는 조회 adapter에서 새 형식으로 변환하므로 기존 대화를 삭제할 필요가 없습니다.
 
-후속 요청에는 같은 actor/persona/대화에서 마지막으로 완료된 RECOMMEND·CLARIFY의 검증된 `interpretation-v1` 상태만 전달합니다. 원문 대화 이력·페르소나 지시는 recommend에 보내지 않습니다. OUT_OF_SCOPE·실패는 직전 상태를 덮어쓰지 않습니다. 화면 조건과 finalOverrides는 합치지 않고 보내며, recommend가 `finalOverrides > 이번 명시 텍스트 > 이번 화면 조건 > 이전 해석` 순서로 결정합니다. 직전 비어 있지 않은 성공 추천을 다음 추천에서 제외합니다. 0~2편 부족은 안내와 함께 정상 저장하고, 제공자 오류나 계약 위반을 정상 0편으로 바꾸지 않습니다.
+후속 요청에는 같은 actor/persona/대화에서 마지막으로 완료된 RECOMMEND·CLARIFY의 검증된 `interpretation-v1` 상태만 전달합니다. 원문 대화 이력·페르소나 지시는 recommend에 보내지 않습니다. OUT_OF_SCOPE·실패는 직전 상태를 덮어쓰지 않습니다. finalOverrides.excludeWatched=true이면 본인 시청 ID를 직전 제외 목록과 합쳐 검색 전에 전달합니다(합집합1000개 초과는400). 화면/이전 조건만으로 선제 제외하지 않습니다. 화면 조건과 finalOverrides는 합치지 않고 보내며, recommend가 `finalOverrides > 이번 명시 텍스트 > 이번 화면 조건 > 이전 해석` 순서로 결정합니다. 직전 비어 있지 않은 성공 추천을 다음 추천에서 제외합니다. 0~2편 부족은 안내와 함께 정상 저장하고, 제공자 오류나 계약 위반을 정상 0편으로 바꾸지 않습니다.
 
 완료된 멱등 키는 현재 카탈로그 장애와 무관하게 저장 결과를 재사용하되 인증·소유권·탈퇴 차단은 다시 확인합니다.
 
@@ -159,3 +159,5 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 기준은 [JWT·actor 계약](../ureka-docs/api/JWT_actor_계약_v1.0.md) 3·4·8절입니다. guest의 actor_id 누락 호환은 제공하지 않습니다. 관리자 roles는 chat의 회원/비회원 구분이나 소유권을 바꾸지 않습니다.
 
 탈퇴 정리는 한 번 요청하고 실패 시 같은 cleanupRequestId로 재시도합니다. 로컬 삭제와 COMPLETED 기록을 커밋한 뒤 204를 반환하며, 완료된 동일 요청은 삭제·완료시각 갱신 없이 204를 반환합니다. 지연 정리 단계를 추가하지 않습니다. chat은 기존 정리 기록과 로컬 잠금으로 이후 쓰기·늦은 worker 결과를 계속 차단합니다. 비회원 데이터의 회원 이관은 하지 않습니다.
+
+chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/pull/50) 승인/병합 전입니다. 실행 단계는 interpret/embedding/search/generate/backfill만 허용하며 M5의 고정 안내는 “요청 조건에 가까운 작품이에요.”입니다. 해석 후 조건부 시청 제외의 검색 전 전달은 [docs#51](https://github.com/kdt-ureka/ureka-docs/issues/51)에서 정합니다.

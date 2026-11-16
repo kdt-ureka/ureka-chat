@@ -236,6 +236,9 @@ def test_fallback_preserves_provenance_through_history(flow):
     state = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=headers).json()["data"][
         "chatRequest"
     ]
+    assert state["assistantMessage"]["text"].startswith("요청 조건에 가까운 작품이에요."), (
+        "RAG-M5-STORED-HEADLINE"
+    )
     rec = state["assistantMessage"]["recommendation"]
     assert rec["aiGenerated"] is False, "RAG-FALLBACK-PROVENANCE"
     messages = client.get(
@@ -338,3 +341,32 @@ def test_upstream_failure_is_not_a_normal_empty_result(flow, status, code):
         assert "event: done" not in r.text and len(calls) == 1
     finally:
         app.state.provider_transport = original
+
+
+def test_confirmed_watched_uses_only_own_actor_before_search(flow):
+    import jwt
+
+    from tests.integration.test_chat_flow import CONTENT, OTT
+
+    client, headers, token, url, result, calls = flow
+    persona = create_custom(flow)
+    own_actor = jwt.decode(headers["Authorization"].split()[1], options={"verify_signature": False})[
+        "actor_id"
+    ]
+    other_actor, other_content = str(uuid4()), str(uuid4())
+    other_headers = {"Authorization": "Bearer " + token(actor_id=other_actor, sub=str(uuid4()))}
+    assert client.get("/api/chat/v1/personas", headers=other_headers).status_code == 200
+    with psycopg.connect(url) as conn:
+        for actor, content in ((own_actor, CONTENT), (other_actor, other_content)):
+            conn.execute(
+                "INSERT INTO chat.watch_click_summaries(actor_id,content_id,last_ott_provider_id) VALUES (%s,%s,%s)",
+                (actor, content, OTT),
+            )
+    result["effectiveConditions"] = {"excludeWatched": True}
+    r, identity = send(flow, persona, finalOverrides={"excludeWatched": True})
+    assert "event: done" in r.text
+    assert calls[0]["excludedContentIds"] == [CONTENT], "RAG-WATCHED-ACTOR-ISOLATION"
+    state = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=headers).json()["data"][
+        "chatRequest"
+    ]
+    assert state["assistantMessage"]["recommendation"]["items"] == []
