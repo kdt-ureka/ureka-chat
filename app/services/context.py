@@ -19,24 +19,7 @@ async def snapshot(
     conversation: str | None = None,
     previous: str | None = None,
 ) -> InputSnapshot:
-    messages, refs, excluded = [], [], []
-    if conversation:
-        rows = (
-            (
-                await conn.execute(
-                    text(
-                        "SELECT message_id,role,content FROM chat.messages WHERE conversation_id=:conversation "
-                        "AND status='COMPLETED' ORDER BY sequence_no DESC LIMIT 20"
-                    ),
-                    {"conversation": conversation},
-                )
-            )
-            .mappings()
-            .all()
-        )
-        for row in reversed(rows):
-            messages.append({"role": row["role"], "text": row["content"]})
-            refs.append(str(row["message_id"]))
+    refs, excluded = [], []
     # Explicit references must belong to this actor/persona. Empty/failed results
     # do not replace the last nonempty successful recommendation.
     if previous:
@@ -67,40 +50,35 @@ async def snapshot(
                 )
             ).scalars()
         ]
-    last_input = await conn.scalar(
+    previous_interpretation = await conn.scalar(
         text(
-            "SELECT input_snapshot FROM ("
-            "SELECT r.input_snapshot || jsonb_build_object('effectiveConditions',m.payload->'effectiveConditions') AS input_snapshot,r.completed_at,r.chat_request_id AS identity FROM chat.chat_requests r LEFT JOIN chat.messages m ON m.message_id=r.assistant_message_id "
-            "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' UNION ALL "
-            "SELECT input_snapshot || jsonb_build_object('effectiveConditions',execution_versions->'effectiveConditions'),completed_at,run_id AS identity FROM chat.recommendation_runs "
-            "WHERE actor_id=:actor AND persona_id=:persona AND status='COMPLETED') q "
-            "ORDER BY completed_at DESC,identity DESC LIMIT 1"
+            "SELECT interpretation FROM ("
+            "SELECT m.payload->'executionVersions'->'interpretation' AS interpretation,r.completed_at,"
+            "r.chat_request_id AS identity FROM chat.chat_requests r JOIN chat.messages m "
+            "ON m.message_id=r.assistant_message_id "
+            "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
+            "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
+            "AND m.payload->'executionVersions'->>'responseType' IN ('RECOMMEND','CLARIFY') "
+            "UNION ALL SELECT execution_versions->'interpretation',completed_at,run_id "
+            "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
+            "AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY') "
+            "AND CAST(:conversation AS uuid) IS NULL) q "
+            "WHERE interpretation IS NOT NULL ORDER BY completed_at DESC,identity DESC LIMIT 1"
         ),
-        {"actor": actor.actor_id, "persona": persona["persona_id"]},
+        {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
     )
-    prior_conditions = (last_input or {}).get("effectiveConditions") or (last_input or {}).get(
-        "providerInput", {}
-    ).get("conditions", {})
-    preferences = deepcopy(persona["definition"].get("preferences", {}))
+    saved_preferences = persona["definition"].get("preferences", {})
+    preferences = {
+        key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
+    }
     if "genreIds" in body:
         preferences = {**preferences, "genreIds": body["genreIds"]}
-    conditions = {**prior_conditions, **body.get("conditions", {}), **body.get("finalOverrides", {})}
-    minimum, maximum = conditions.get("minRuntimeMinutes"), conditions.get("maxRuntimeMinutes")
-    if minimum is not None and maximum is not None and minimum > maximum:
-        raise invalid("러닝타임 범위를 확인해 주세요")
-    if conditions.get("excludeWatched"):
-        excluded += [
-            str(x)
-            for x in (
-                await conn.execute(
-                    text("SELECT content_id FROM chat.watch_click_summaries WHERE actor_id=:actor"),
-                    {"actor": actor.actor_id},
-                )
-            ).scalars()
-        ]
+    conditions = deepcopy(body.get("conditions", {}))
     return {
         "contextMessageIds": refs,
-        "conditionOverrides": {**body.get("conditions", {}), **body.get("finalOverrides", {})},
+        "screenConditions": conditions,
+        "finalOverrides": deepcopy(body.get("finalOverrides", {})),
+        "previousInterpretation": previous_interpretation,
         "providerInput": {
             "requestId": request_id(),
             "personaType": persona["kind"].lower(),
@@ -108,7 +86,7 @@ async def snapshot(
             "preferences": preferences,
             "text": body.get("text", ""),
             "conditions": conditions,
-            "conversationMessages": messages,
+            "conversationMessages": [],
             "excludedContentIds": list(dict.fromkeys(excluded)),
             "targetCount": 3,
         },

@@ -67,6 +67,8 @@ async def call_provider(
             code = error.get("code") if isinstance(error, dict) else None
             if isinstance(code, str) and code in RECOMMEND_INPUT_CODES:
                 raise DomainError(400, code, MESSAGES[code]) from None
+        if service == "recommend" and exc.response.status_code == 504:
+            raise DomainError(504, "AI_TIMEOUT", MESSAGES["AI_TIMEOUT"]) from None
         code = "AI_UNAVAILABLE" if service == "recommend" else "COMMON_SERVICE_UNAVAILABLE"
         status = 503
         if service == "recommend" and exc.response.status_code not in {429, 503}:
