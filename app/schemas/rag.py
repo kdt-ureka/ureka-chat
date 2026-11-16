@@ -1,0 +1,239 @@
+"""Consumer-side validation for ureka-docs recommend-rag-v1. No LLM interpretation here."""
+
+import json
+import unicodedata
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.schemas.chat import Conditions
+
+Nonblank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Ids = Annotated[list[str], Field(max_length=100)]
+Ints = Annotated[list[Annotated[int, Field(gt=0)]], Field(max_length=100)]
+Names = Annotated[list[Nonblank], Field(max_length=100)]
+Source = Literal["FINAL_OVERRIDE", "CURRENT_TEXT", "SCREEN_SELECTION", "PREVIOUS_INTERPRETATION", "POLICY"]
+Evidence = Literal["overview", "tags", "situations", "genres", "runtime", "cast"]
+
+
+def canonical_ids(values: list[str]) -> None:
+    if len(values) != len(set(values)) or any(str(UUID(x)) != x for x in values):
+        raise ValueError("Noncanonical or duplicate identifiers")
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class PublicConditions(Conditions):
+    @model_validator(mode="after")
+    def identifiers(self) -> Self:
+        for key in ("genreIds", "situationIds", "moodIds"):
+            values = getattr(self, key)
+            if values is not None:
+                if len(values) > 100:
+                    raise ValueError("Too many conditions")
+                canonical_ids(values)
+        return self
+
+
+class Filters(StrictModel):
+    media: Literal["movie", "series", "variety", "tv"] | None = None
+    genresAny: Ints | None = None
+    genresAll: Ints | None = None
+    genresNone: Ints | None = None
+    runtimeMin: int | None = Field(default=None, ge=0, le=600)
+    runtimeMax: int | None = Field(default=None, ge=0, le=600)
+    kidsSafe: bool | None = None
+    ratingMax: Literal["ALL", "12", "15", "19"] | None = None
+    countries: (
+        Annotated[list[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]], Field(max_length=100)]
+        | None
+    ) = None
+    languages: (
+        Annotated[list[Annotated[str, StringConstraints(pattern=r"^[a-z]{2}$")]], Field(max_length=100)]
+        | None
+    ) = None
+    releaseYearMin: int | None = Field(default=None, ge=1, le=9999)
+    releaseYearMax: int | None = Field(default=None, ge=1, le=9999)
+    seasonsMin: int | None = Field(default=None, ge=0)
+    seasonsMax: int | None = Field(default=None, ge=0)
+    episodesMin: int | None = Field(default=None, ge=0)
+    episodesMax: int | None = Field(default=None, ge=0)
+    people: Names | None = None
+    referenceTitles: Names | None = None
+    excludeTitles: Names | None = None
+    scopeNote: Literal["episode"] | None = None
+
+    @model_validator(mode="after")
+    def fields_and_ranges(self) -> Self:
+        for name in self.model_fields_set:
+            value = getattr(self, name)
+            if value is None or isinstance(value, list) and len(value) != len(set(value)):
+                raise ValueError("Null or duplicate filter")
+        for stem in ("runtime", "releaseYear", "seasons", "episodes"):
+            lo, hi = getattr(self, stem + "Min"), getattr(self, stem + "Max")
+            if lo is not None and hi is not None and lo > hi:
+                raise ValueError("Invalid filter range")
+        return self
+
+
+class RagInterpretation(StrictModel):
+    schemaVersion: Literal["interpretation-v1"]
+    intent: Literal["recommend", "refine", "clarify", "title_search", "out_of_scope"]
+    filters: Filters
+    semanticQuery: str = Field(max_length=2000)
+    effectiveConditions: PublicConditions
+    conditionSources: dict[str, Source]
+
+    @model_validator(mode="after")
+    def state(self) -> Self:
+        if unicodedata.normalize("NFC", self.semanticQuery) != self.semanticQuery:
+            raise ValueError("Noncanonical query")
+        if self.intent in {"recommend", "refine"} and not self.semanticQuery.strip():
+            raise ValueError("Missing semantic query")
+        values = {
+            "filters": self.filters.model_dump(exclude_unset=True),
+            "effectiveConditions": self.effectiveConditions.model_dump(exclude_unset=True),
+        }
+        for key in self.conditionSources:
+            group, _, field = key.partition(".")
+            if group not in values or field not in values[group]:
+                raise ValueError("Unknown condition source")
+        if (
+            len(
+                json.dumps(
+                    self.model_dump(exclude_unset=True), ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+            )
+            > 32768
+        ):
+            raise ValueError("Interpretation too large")
+        if self.filters.media in {"series", "variety"} and any(
+            x in values[group]
+            for group, x in (
+                ("filters", "runtimeMin"),
+                ("filters", "runtimeMax"),
+                ("effectiveConditions", "minRuntimeMinutes"),
+                ("effectiveConditions", "maxRuntimeMinutes"),
+            )
+        ):
+            raise ValueError("TV runtime must be removed")
+        return self
+
+
+class RagPick(StrictModel):
+    contentId: str
+    reason: Nonblank
+    evidence: list[Evidence] = Field(min_length=1, max_length=6)
+
+    @model_validator(mode="after")
+    def identity(self) -> Self:
+        canonical_ids([self.contentId])
+        if len(set(self.evidence)) != len(self.evidence):
+            raise ValueError("Duplicate evidence")
+        return self
+
+
+class PromptVersions(StrictModel):
+    interpret: Nonblank | None
+    generate: Nonblank | None
+    backfill: Nonblank | None
+
+
+class StageMetrics(StrictModel):
+    attempts: int = Field(ge=0, le=4)
+    latencyMs: float | None = Field(default=None, ge=0)
+    inputTokens: float | None = Field(default=None, ge=0)
+    outputTokens: float | None = Field(default=None, ge=0)
+    estimatedCostUsd: float | None = Field(default=None, ge=0)
+
+
+class IgnoredCondition(StrictModel):
+    field: Nonblank
+    reason: Literal["TV_RUNTIME_UNAVAILABLE"]
+
+
+class RagMetadata(StrictModel):
+    resultCount: int = Field(ge=0, le=3)
+    promptVersions: PromptVersions
+    modelVersion: Nonblank
+    mappingVersion: Nonblank | None
+    policyVersion: Nonblank | None
+    embeddingProfile: dict | None
+    mock: bool
+    execution: dict[Literal["interpret", "embedding", "search", "generate", "backfill"], StageMetrics]
+    ignoredConditions: list[IgnoredCondition]
+
+
+class RagResponse(StrictModel):
+    contractVersion: Literal["recommend-rag-v1"]
+    responseType: Literal["RECOMMEND", "CLARIFY", "OUT_OF_SCOPE"]
+    recommendations: list[RagPick] | None = Field(max_length=3)
+    notice: Nonblank | None
+    messageCode: Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | None
+    aiGenerated: bool
+    shortage: bool
+    suggestedGenres: Ids
+    interpretation: RagInterpretation
+    metadata: RagMetadata
+
+    @model_validator(mode="after")
+    def branch(self) -> Self:
+        canonical_ids(self.suggestedGenres)
+        if self.metadata.ignoredConditions and not self.notice:
+            raise ValueError("Ignored runtime requires a policy notice")
+        kind, intent = self.responseType, self.interpretation.intent
+        if kind == "RECOMMEND":
+            if self.recommendations is None or intent not in {"recommend", "refine"}:
+                raise ValueError("Invalid recommendation branch")
+            count = len(self.recommendations)
+            canonical_ids([x.contentId for x in self.recommendations])
+            if self.shortage != (count < 3) or self.metadata.resultCount != count:
+                raise ValueError("Result count mismatch")
+            if count < 3 and self.notice is None:
+                raise ValueError("Shortage notice required")
+            if (
+                (count == 0 and self.messageCode != "M1")
+                or (count > 0 and self.messageCode not in {None, "M5"})
+                or (self.messageCode == "M5" and self.aiGenerated)
+            ):
+                raise ValueError("Invalid recommendation message")
+        else:
+            if (
+                self.recommendations is not None
+                or self.shortage
+                or self.suggestedGenres
+                or self.metadata.resultCount
+            ):
+                raise ValueError("Nonrecommendation carries cards")
+            if any(
+                x is not None
+                for x in (
+                    self.metadata.mappingVersion,
+                    self.metadata.policyVersion,
+                    self.metadata.embeddingProfile,
+                    self.metadata.promptVersions.generate,
+                    self.metadata.promptVersions.backfill,
+                )
+            ):
+                raise ValueError("Nonsearch response carries search versions")
+            if kind == "CLARIFY":
+                if (
+                    intent != "clarify"
+                    or not self.notice
+                    or self.messageCode is not None
+                    or not self.aiGenerated
+                ):
+                    raise ValueError("Invalid clarification")
+            elif (
+                self.notice is not None
+                or self.aiGenerated
+                or (
+                    (intent, self.messageCode)
+                    not in {("out_of_scope", "M3"), ("title_search", "TITLE_SEARCH_UNAVAILABLE")}
+                )
+            ):
+                raise ValueError("Invalid out-of-scope response")
+        return self

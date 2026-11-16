@@ -9,6 +9,7 @@ import pytest
 
 from app.main import app
 from tests.integration.test_persona_api import GENRES, SYSTEM
+from tests.rag_fixtures import rag_response
 
 CONTENT = str(uuid4())
 OTT = str(uuid4())
@@ -32,21 +33,15 @@ def flow(api):
             calls.append(json.loads(request.content))
             if "recommendations" not in result:
                 return httpx.Response(200, json={})
+            items = [{**x, "evidence": ["overview"]} for x in (result["recommendations"] or [])]
             return httpx.Response(
                 200,
-                json={
-                    "contractVersion": "recommend-search-v2",
-                    "candidates": [
-                        {"contentId": x["contentId"], "evidence": [x["reason"]]}
-                        for x in (result["recommendations"] or [])
-                    ],
-                    "metadata": {
-                        "resultCount": len(result["recommendations"] or []),
-                        "mappingVersion": "fixture",
-                        "policyVersion": "fixture",
-                        "embeddingProfile": {},
-                    },
-                },
+                json=rag_response(
+                    items,
+                    kind="OUT_OF_SCOPE" if result["recommendations"] is None else "RECOMMEND",
+                    generated=result.get("aiGenerated", True),
+                    effective=result.get("effectiveConditions", {}),
+                ),
             )
         if request.url.path == "/internal/v1/contents":
             return httpx.Response(
@@ -60,12 +55,14 @@ def flow(api):
                                 "runtimeMinutes": 90,
                                 "genreIds": GENRES,
                                 "description": "test",
-                                "isAdult": True,
+                                "isAdult": False,
                             },
                             "watchProviders": [],
                             "externalRating": None,
                         }
                     ]
+                    if CONTENT in request.url.params.get("ids", request.url.params.get("contentIds", ""))
+                    else []
                 },
             )
         if "/watch-links/" in request.url.path:
@@ -83,26 +80,9 @@ def flow(api):
         payload = json.loads(request.content)
         stage = payload["systemInstruction"]["parts"][0]["text"].splitlines()[0]
         app.state.test_ai_calls.append(payload)
-        data = json.loads(payload["contents"][0]["parts"][0]["text"])
         if stage == "persona-v1":
             return original_ai.handle_request(request)
-        if stage == "interpret-v1":
-            value = {
-                "intent": "CHAT" if result.get("recommendations", []) is None else "RAG",
-                "query": data["text"],
-                "conditions": {},
-            }
-        else:
-            cards = data.get("cards")
-            reasons = (
-                None
-                if cards is None
-                else [{"contentId": x["content"]["contentId"], "reason": "취향에 맞아요"} for x in cards]
-            )
-            value = {"replyText": result["replyText"], "recommendations": reasons}
-        return httpx.Response(
-            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
-        )
+        raise AssertionError("chat only calls persona AI")
 
     app.state.ai_transport = httpx.MockTransport(ai)
     stop = threading.Event()
@@ -145,6 +125,9 @@ def test_genre_recommendation(flow):
     assert recommendation["shortage"] is True
     assert recommendation["items"][0]["content"]["contentId"] == CONTENT
     assert calls[-1]["targetCount"] == 3
+    assert set(calls[-1]["preferences"]) == {"genreIds", "ottProviderIds", "eraIds"}, (
+        "RAG-COMPLETE-PREFERENCES"
+    )
     quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
     assert quota["genreRecommendationQuota"]["used"] == 1
     assert quota["chatQuota"]["used"] == 0
@@ -168,7 +151,7 @@ def test_custom_sse_and_state_recovery(flow):
         "chatRequest"
     ]
     assert state["status"] == "COMPLETED", "AC-T23-PROTECTED"
-    assert state["assistantMessage"]["text"] == "추천합니다"
+    assert state["assistantMessage"]["text"] == "조건에 맞는 작품을 골랐어요. 조건을 조금 넓혀 볼까요?"
     assert state["quotaCharged"] is True, "AC-T23-RECOVERY"
 
 
@@ -300,7 +283,7 @@ def test_previous_result_excluded_once(flow):
     assert calls[-1]["excludedContentIds"] == [CONTENT]
 
 
-def test_context_twenty_completed_messages(flow):
+def test_raw_history_is_not_sent_and_conversation_survives_edit(flow):
     client, headers, token, url, _, calls = flow
     persona = create_custom(flow)
     import jwt
@@ -323,12 +306,9 @@ def test_context_twenty_completed_messages(flow):
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text
-    assert [
-        m["text"]
-        for m in json.loads(app.state.test_ai_calls[-2]["contents"][0]["parts"][0]["text"])[
-            "conversationMessages"
-        ]
-    ] == [str(x) for x in range(4, 24)], "AC-T16-PROTECTED"
+    assert len(app.state.test_ai_calls) == 1, "RAG-NO-CHAT-AI"
+    assert "conversationMessages" not in calls[-1], "RAG-NO-RAW-HISTORY"
+    assert calls[-1]["previousInterpretation"] is None
     edited = client.patch(
         f"/api/chat/v1/personas/{persona}",
         json={"preferences": {"genreIds": GENRES[::-1], "ottProviderIds": []}},
@@ -485,36 +465,17 @@ def test_cleanup_while_worker_waits(api):
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
     asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
     entered, released = threading.Event(), threading.Event()
-    original = app.state.ai_transport
+    original = app.state.provider_transport
 
     def delayed(request):
-        if True:
+        if request.url.path == "/internal/v1/recommendations":
             entered.set()
             if not released.wait(3):
                 raise RuntimeError("test synchronization timeout")
-            return httpx.Response(
-                200,
-                json={
-                    "candidates": [
-                        {
-                            "content": {
-                                "parts": [
-                                    {
-                                        "text": json.dumps(
-                                            {"intent": "CHAT", "query": "", "conditions": {}}
-                                            if "interpret-v1" in request.content.decode()
-                                            else {"replyText": "late", "recommendations": None}
-                                        )
-                                    }
-                                ]
-                            }
-                        }
-                    ]
-                },
-            )
+            return httpx.Response(200, json=rag_response(kind="OUT_OF_SCOPE"))
         return original.handle_request(request)
 
-    app.state.ai_transport = httpx.MockTransport(delayed)
+    app.state.provider_transport = httpx.MockTransport(delayed)
     thread = threading.Thread(target=lambda: asyncio.run(run_once(app)))
     thread.start()
     try:
@@ -531,7 +492,7 @@ def test_cleanup_while_worker_waits(api):
     finally:
         released.set()
         thread.join(timeout=4)
-        app.state.ai_transport = original
+        app.state.provider_transport = original
     assert not thread.is_alive()
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM chat.messages").fetchone()[0] == 0, "AC-T26-LATEWRITE"

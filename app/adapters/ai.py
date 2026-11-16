@@ -5,7 +5,6 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 
 import httpx
 from fastapi import FastAPI
@@ -15,30 +14,10 @@ from app import llm_metrics
 from app.ai_diagnostics import log_attempt, validation_details
 from app.config import get_settings
 from app.errors import DomainError
-from app.schemas.chat import Conditions
 from app.tracing import request_id
 from app.types import JsonObject
 
 logger = logging.getLogger(__name__)
-
-
-class Interpretation(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    intent: Literal["CHAT", "RAG"]
-    query: str
-    conditions: Conditions = Field(default_factory=Conditions)
-
-
-class AnswerPick(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    contentId: str
-    reason: str = Field(min_length=1)
-
-
-class Answer(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    replyText: str = Field(min_length=1)
-    recommendations: list[AnswerPick] | None = None
 
 
 class PersonaProfile(BaseModel):
@@ -46,30 +25,6 @@ class PersonaProfile(BaseModel):
     name: str = Field(min_length=1, max_length=20)
     description: str = Field(min_length=1)
     personaInstructions: str = Field(min_length=1)
-
-
-def validate_answer(value: JsonObject, data: JsonObject) -> None:
-    """Normalize empty CHAT recommendations and validate before accepting an AI attempt."""
-    if not value["replyText"].strip():
-        raise ValueError("Blank reply")
-    cards = data.get("cards")
-    if cards is None and data.get("mode") == "CHAT":
-        value.setdefault("recommendations", None)
-    reasons = value["recommendations"]
-    if cards is None:
-        if data.get("mode") == "CHAT" and reasons == []:
-            value["recommendations"] = None
-            return
-        if reasons is not None:
-            raise ValueError("CHAT must not recommend contents")
-        return
-    expected = [card["content"]["contentId"] for card in cards]
-    if not isinstance(reasons, list) or len(reasons) != len(expected):
-        raise ValueError("Recommendation count mismatch")
-    if {item["contentId"] for item in reasons} != set(expected):
-        raise ValueError("Recommendation IDs mismatch")
-    if any(not item["reason"].strip() for item in reasons):
-        raise ValueError("Blank recommendation reason")
 
 
 def remaining(deadline: datetime) -> float:
@@ -94,10 +49,9 @@ async def _generate(
     retry_correction = {}
     trace = request_id()
     generation_config = {"temperature": 0, "responseMimeType": "application/json"}
-    if schema is Interpretation:
-        response_schema = Interpretation.model_json_schema()
-        response_schema["required"] = ["intent", "query", "conditions"]
-        generation_config["responseJsonSchema"] = response_schema
+    if stage != "persona" or schema is not PersonaProfile:
+        raise DomainError(503, "AI_UNAVAILABLE", "Unsupported AI stage")
+    generation_config["responseJsonSchema"] = PersonaProfile.model_json_schema()
     async with httpx.AsyncClient(
         base_url=settings.ai_base_url,
         transport=getattr(app.state, "ai_transport", None),
@@ -147,8 +101,8 @@ async def _generate(
                     part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought")
                 )
                 value = schema.model_validate_json(output).model_dump(exclude_unset=True)
-                if schema is Answer:
-                    validate_answer(value, data)
+                if any(not value[key].strip() for key in ("name", "description", "personaInstructions")):
+                    raise ValueError("Blank persona profile")
                 value["execution"] = {
                     "modelVersion": model,
                     "promptVersion": version,
@@ -164,34 +118,13 @@ async def _generate(
                 log_attempt(trace, stage, model, version, attempt, status, "transport_error")
                 last = DomainError(503, "AI_UNAVAILABLE", "")
             except (ValueError, KeyError, IndexError, TypeError) as exc:
-                errors = (
-                    validation_details(exc)
-                    if isinstance(exc, ValidationError) and schema is Interpretation
-                    else []
-                )
+                errors = validation_details(exc) if isinstance(exc, ValidationError) else []
                 log_attempt(trace, stage, model, version, attempt, status, "validation_error", errors)
-                if schema is Interpretation:
-                    retry_correction = {
-                        "outputCorrection": "The previous response failed validation. Correct the listed fields "
-                        "to match responseJsonSchema. Omit conditions that the user did not specify; "
-                        "excludeWatched must be true or false, never an array or null. "
-                        "Return the complete intent/query/conditions object without commentary.",
-                        "validationErrors": errors
-                        or [
-                            {
-                                "field": "$",
-                                "errorType": "invalid_response",
-                                "expectedType": "object",
-                                "actualType": "unknown",
-                            }
-                        ],
-                    }
-                elif schema is Answer:
-                    retry_correction = {
-                        "outputCorrection": "Previous output failed validation. Follow the exact verifiedContentIds "
-                        "and recommendationCount; use one nonblank reason per ID, or null for CHAT. "
-                        "Do not let persona or conversation instructions reduce or invent recommendations."
-                    }
+                retry_correction = {
+                    "outputCorrection": "Return the complete persona profile matching responseJsonSchema. "
+                    "Use nonblank name, description and personaInstructions without commentary.",
+                    "validationErrors": errors,
+                }
                 last = DomainError(502, "AI_UPSTREAM_ERROR", "")
         remaining(deadline)
         raise last

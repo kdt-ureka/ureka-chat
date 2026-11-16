@@ -63,15 +63,15 @@ Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타�
 - API-CHAT-014~016: 회원 커스텀 채팅 SSE, 상태 복구, 한도 조회. 시스템 자유 채팅은 후속 Should.
 - 내부 subject-cleanups: 탈퇴/비회원 만료 삭제, 중복 처리, 늦은 작업 차단. 차단 기록은 안전한 제거 조건이 확정되기 전 삭제하지 않습니다.
 - 접수와 차감은 원자적이며 접수 후 실패해도 차감합니다. PostgreSQL worker lease와 전체 15초 기한을 사용하며 HTTP 연결 종료가 작업을 취소하지 않습니다.
-- `/healthz`는 생존, `/readyz`는 DB 연결, `/internal/v1/metrics`는 내부 토큰으로 보호한 로컬 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
+- `/healthz`는 생존, `/readyz`는 DB 연결과 추천 마감 예약 설정, `/internal/v1/metrics`는 내부 토큰으로 보호한 로컬 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
 
-이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 recommend RAG 검색 연동과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. 성인 여부로 추가 노출 필터를 적용하지 않습니다.
+이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 recommend RAG 검색 연동과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. `isAdult=true` 작품은 제외하고 19세 등급 자체는 허용합니다.
 
 ## 응답·후속 요청 계약
 
 추천 item은 `{content, reason, watchProviders, externalRating}`의 중첩 구조입니다. 평점이 없으면 null을 유지합니다. 공개 시간은 +09:00으로 보내고 DB는 UTC로 유지합니다. 기존 로컬 snapshot의 평탄한 카드는 조회 adapter에서 새 형식으로 변환하므로 기존 대화를 삭제할 필요가 없습니다.
 
-동일 actor/persona의 후속 요청은 마지막 완료 입력의 조건을 유지하고, 명시한 빈 배열은 해당 선택을 해제합니다. finalOverrides가 conditions보다 우선합니다. 직전 비어 있지 않은 성공 추천을 다음 추천에서 제외하고, 실패·0편은 그 기준을 덮어쓰지 않습니다. 추천 답변의 항목 누락·중복·알 수 없는 ID·공백 사유는 답변 AI 호출의 재시도에 포함합니다. HTTP/형식 오류와 같은 시도 예산(기본 3회, 설정상 최대 4회, 최초 호출 포함)을 공유하고 성공 시 즉시 종료합니다. 해석·검색은 이 재시도로 다시 실행하지 않으며 전체 15초 기한은 유지합니다. 0건 검색은 빈 추천 배열과 안내 답변으로 정상 처리합니다. 일반 대화(CHAT)에서 AI가 추천 필드를 생략하거나 빈 추천 배열을 반환하면 추천 없음으로 간주해 `null`로 정규화하며, 실제 추천 항목이 포함된 배열은 계속 거절합니다.
+후속 요청에는 같은 actor/persona/대화에서 마지막으로 완료된 RECOMMEND·CLARIFY의 검증된 `interpretation-v1` 상태만 전달합니다. 원문 대화 이력·페르소나 지시는 recommend에 보내지 않습니다. OUT_OF_SCOPE·실패는 직전 상태를 덮어쓰지 않습니다. 화면 조건과 finalOverrides는 합치지 않고 보내며, recommend가 `finalOverrides > 이번 명시 텍스트 > 이번 화면 조건 > 이전 해석` 순서로 결정합니다. 직전 비어 있지 않은 성공 추천을 다음 추천에서 제외합니다. 0~2편 부족은 안내와 함께 정상 저장하고, 제공자 오류나 계약 위반을 정상 0편으로 바꾸지 않습니다.
 
 완료된 멱등 키는 현재 카탈로그 장애와 무관하게 저장 결과를 재사용하되 인증·소유권·탈퇴 차단은 다시 확인합니다.
 
@@ -108,40 +108,36 @@ python -m app.worker
 코드 변경은 이슈·작업 브랜치·PR과 승인 절차를 거칩니다. main 병합은 prod 배포가 아닙니다. 실제 auth/content/recommend 연동 검증, 운영 seed, 러닝타임 검색 계약, GitOps·모니터링 대시보드/알람 연결은 후속 인계 대상으로 남아 있습니다.
 
 
-## chat AI 오케스트레이션 (docs PR #18 기준)
+## recommend-rag-v1 역할 분담
 
-설계 변경: [ureka-docs PR #18](https://github.com/kdt-ureka/ureka-docs/pull/18). docs 승인과 별개로 사용자 지시에 따라 병행 구현했으며, recommend 저장소는 변경하지 않았습니다.
+기준: [ureka-docs PR #48](https://github.com/kdt-ureka/ureka-docs/pull/48).
 
-- 일반 대화: chat 해석AI → chat 답변AI. recommend를 호출하지 않습니다.
-- 추천 대화: chat 해석AI → recommend 검색 후보 → content 상세 → chat 답변AI.
-- 장르 추천: 의도가 명시돼 해석AI를 생략합니다. 페르소나 생성도 chat AI가 담당합니다.
+모든 채팅 입력은 recommend에 한 번 전달합니다. recommend가 질문 해석·검색·최종 추천 사유를 담당하고 chat은 인증·한도·멱등성·상태 보존·content 상세 조립·저장·SSE를 담당합니다. 일반 채팅 해석/답변 AI와 이전 search-v2 경로는 제거했습니다. 추천 범위 밖은 고정 M3 안내, 제목 검색은 TITLE_SEARCH_UNAVAILABLE 안내로 응답합니다. 페르소나 생성 AI는 유지합니다.
 
-해석 요청은 [Gemini 구조화 응답](https://ai.google.dev/gemini-api/docs/structured-output)의 `responseJsonSchema`로 조건 자료형을 지정합니다. `excludeWatched`는 boolean이며 배열·문자열·null을 허용하지 않습니다. 서버의 엄격한 검증도 유지합니다. 실패하면 허용된 필드명·오류 종류·기대/실제 자료형만 다음 시도에 전달합니다. HTTP/형식/검증 오류는 같은 시도 예산과 전체 15초 기한을 공유합니다.
+recommend 응답은 strict `recommend-rag-v1` 계약으로 검증합니다. 카드 중복·비정규 UUID·빈 사유·잘못된 분기/개수/출처/상태를 거절합니다. 추천 사유와 aiGenerated·실행 버전을 저장하고 재조회에서도 보존합니다. 상세가 누락·삭제되거나 성인 콘텐츠이면 제외하고 부족 안내를 추가합니다. 링크·상세는 content 조회 값만 사용합니다. 완성 결과를 저장한 뒤 SSE로 보내며 토큰 스트리밍은 제공하지 않습니다.
 
-API와 worker는 `app.ai` 로거에 JSON `ai_attempt` 기록을 남깁니다. `requestId`는 HTTP 추적 번호, `chatRequestId`는 채팅 접수 번호이며 두 번호로 해석·답변의 시도와 최종 상태를 연결할 수 있습니다. 페르소나 생성 등 채팅 접수 전 AI 호출의 `chatRequestId`는 null입니다. 단계·모델·프롬프트 버전·시도·HTTP 상태·결과와 검증 오류 라벨만 기록하고, 질문/답변 원문·실제 잘못된 값·토큰·actor ID·알 수 없는 추가 필드명은 출력하지 않습니다. 검증 오류는 최대 8개이며 허용되지 않은 필드명은 `unknown_field`로 대체합니다. 이 기록은 도입 후 요청의 추적용으로, 기존 실패의 원인을 소급 복원하지는 못합니다.
-- recommend는 `recommend-search-v2` 계약의 candidates/evidence/metadata를 반환해야 합니다. 구 replyText/responseType 응답은 거절합니다. 실제 recommend가 새 계약을 지원하기 전까지 실제 검색 통합은 완료되지 않은 상태입니다.
-- 후보 밖의 ID·중복·빈 답변을 거절하며 링크·상세는 content에서 조회한 값만 사용합니다. 완성 답변을 검증·저장한 뒤 SSE로 보내며 토큰 스트리밍을 구현한 것으로 표시하지 않습니다.
-- 접수 후 전체15초 안에서 처리합니다. 외부 AI 실패만 기본 최대3회 시도하며 AI_MAX_ATTEMPTS를 명시적으로4로 설정하면 최대4회입니다. 최초 시도를 포함하고 성공 즉시 종료합니다. DB·recommend HTTP 전체를 이 횟수로 재시도하지 않습니다. SDK 없이 HTTPX를 사용해 숨은 SDK 재시도를 피합니다.
+전체 기한은 상세 조회·검증·저장까지 포함해 15초입니다. `RECOMMEND_COMPLETION_RESERVE_SECONDS`를 명시해야 하며 recommend에는 전체 마감에서 이 시간을 뺀 deadlineAt을 전달합니다. 값은 0보다 크고 15보다 작아야 하며 운영 기본값은 정하지 않았습니다. 미설정은 readyz 503이며 추천 호출을 시작하지 않습니다. 기본 Compose의 2초는 합성 스모크용 값입니다. chat은 recommend HTTP를 재시도하지 않습니다. recommend의 400 허용 오류 코드는 그대로 전달하며 504는 AI_TIMEOUT, 503은 AI_UNAVAILABLE, 계약 위반은 502 AI_UPSTREAM_ERROR입니다.
 
-기본 Compose는 **해석·답변·페르소나 AI와 recommend 검색 모두 모의 서버**를 사용합니다. 실제 AI 키나 외부 유료 호출 없이 테스트할 수 있습니다. `안녕`은 일반 대화 모의 경로이며 그 밖의 문장은 추천 모의 경로입니다.
+기본 Compose는 recommend RAG와 페르소나 생성 모두 모의 서버를 사용합니다. `안녕`은 고정 범위 밖 안내이며 실제 recommend의 언어 분류 품질을 검증하는 fixture가 아닙니다. 실제 recommend가 rag-v1을 제공하기 전에는 기존 서비스와 호환되지 않습니다. 전환은 recommend mock 확인 → chat 호출/AI 제거를 함께 배포 → 실제 검증 순서입니다. 롤백은 호환되는 이전 이미지·설정 묶음으로 하고 일반 채팅 차단을 유지할 수 없으면 추천 유입을 중단합니다.
 
-실제 chat AI를 사용하려면 저장소 `.env` 또는 환경에 AI_API_KEY를 넣고 명시적으로 다음 override를 적용합니다. 키를 커밋하거나 프론트에 전달하지 않습니다.
+실제 **페르소나 생성 AI만** 사용하려면 AI_API_KEY를 secret으로 넣고 다음 override를 적용합니다.
 
 ```sh
 docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 ```
 
-이때 **chat의 Gemini 호출만 실제로 전환**됩니다. 검색 후보는 여전히 모의 recommend입니다. 실제 검색까지 연결하려면 후속 recommend 구현과 주소 설정이 필요합니다. 실제 키를 제공받지 않아 유료 AI 호출·모델 접근 권한·실제 출력 품질은 검증하지 않았습니다.
-
 | 설정 | 기본/의미 |
 |---|---|
+| RECOMMEND_COMPLETION_RESERVE_SECONDS | 필수, 0 < 값 < 15. 상세·검증·저장 예약 시간 |
 | AI_MODE | 일반 실행 disabled, 기본 Compose local-fixture, 실제 override gemini |
-| AI_API_KEY | 기본 없음, SecretStr로 처리. 실제 키는 환경/secret 주입 |
-| AI_BASE_URL | 실제 Gemini 공식 호스트. local-fixture에서만 모의 서버 주소 허용 |
-| AI_INTERPRET_MODEL / AI_ANSWER_MODEL / AI_PERSONA_MODEL | 문서 기준 gemini-3.1-flash-lite, 각각 변경 가능 |
-| AI_MAX_ATTEMPTS | 기본3, 최초 포함1~4 |
+| AI_API_KEY | 페르소나 생성용. 기본 없음, secret 주입 |
+| AI_BASE_URL | Gemini 공식 호스트. local-fixture에서만 모의 주소 허용 |
+| AI_PERSONA_MODEL | gemini-3.1-flash-lite |
+| AI_MAX_ATTEMPTS | 페르소나 생성 호출 기본3, 최초 포함1~4, 성공 즉시 종료 |
 
-프롬프트는 app/prompts의 버전 파일로 관리합니다. 실행 모델·프롬프트·시도 횟수와 검색 버전을 저장하고 입력 snapshot은 사후 수정하지 않습니다. 외부 REST 형식은 [Gemini generateContent 공식 명세](https://ai.google.dev/api/generate-content?hl=en)를 기준으로 합니다.
+페르소나 생성은 persona-v1 프롬프트와 엄격한 구조화 응답을 사용합니다. app.ai의 ai_attempt 로그에는 요청 번호·단계·모델·프롬프트·시도·HTTP 상태·검증 오류 라벨만 기록합니다. 원문·실제 잘못된 값·토큰·actor ID는 기록하지 않습니다. recommend의 계측은 검증된 응답 metadata로 별도 저장하며 chat AI 호출로 중복 집계하지 않습니다.
+
+실제 검색/embedding 데이터·content의 TV 필터 계약은 별도 확인이 필요합니다. 이 저장소의 합성 HTTP 테스트 통과는 실제 검색·AI 품질·평가 통과를 뜻하지 않습니다. recommend 구현은 담당자 나종원 영역이며 이 PR에서 변경하지 않습니다.
 
 내부 인증 환경변수는 `INTERNAL_SERVICE_TOKEN`을 사용합니다. 기존 `INTERNAL_TOKEN`은 전환 기간에만 대체값으로 허용하며 사용 시 값 없이 폐기 예정 경고를 기록합니다. 두 변수가 함께 있으면 새 변수가 우선하며, 새 변수가 빈 값이어도 이전 값으로 대체하지 않습니다. HTTP 헤더 `X-Internal-Token`은 유지합니다.
 
@@ -151,7 +147,7 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 - API 문서(`/docs`, `/redoc`, `/openapi.json`, Swagger OAuth redirect)는 `API_DOCS_ENABLED=false`가 기본이며 404로 응답합니다. 로컬 Compose만 true로 켭니다. 변경한 환경변수는 프로세스 재시작 후 반영합니다.
 - 외부 Gemini 호출에는 내부 `X-Request-Id`를 보내지 않습니다. 내부 서비스 호출의 추적 헤더는 유지합니다.
 - Alembic `0002_llm_metrics`를 api·worker 시작 전에 적용합니다. 추가 테이블은 개인정보가 없는 운영용 집계이며 업무 ERD 테이블을 변경하지 않습니다.
-- `ohp_llm_calls_total{stage,outcome}`: 논리 AI 호출 수. `ohp_llm_attempts_total{stage,outcome}`: 실제 HTTP 시도 수(재시도 포함). stage는 interpret/answer/persona, outcome은 success/failure입니다.
+- `ohp_llm_calls_total{stage,outcome}`: 논리 AI 호출 수. `ohp_llm_attempts_total{stage,outcome}`: 실제 HTTP 시도 수(재시도 포함). 새 호출의 stage는 persona, outcome은 success/failure입니다. 이전 interpret/answer 집계는 과거 기록으로 남습니다.
 - `ohp_llm_tokens_total{stage,outcome,type}`: 제공자가 응답에 알려준 input/output/total 토큰 누계. 재시도·잘못된 출력에서 제공된 사용량도 포함합니다. usageMetadata가 없으면 0이며 추정하지 않습니다. total에는 제공자 내부 토큰이 포함될 수 있어 input+output과 다를 수 있습니다. 금액·청구서 지표가 아닙니다.
 - api·worker가 같은 DB에 원자적으로 집계하고 API의 내부 토큰으로 보호된 `/internal/v1/metrics`에서 노출합니다. worker 직접 HTTP 포트는 필요하지 않습니다. 여러 API replica에서 같은 DB 총합을 노출하므로 수집기는 하나의 논리 대상만 scrape하거나 replica 간 중복 합산을 피해야 합니다.
 - 기록은 호출 완료 시 최대 250ms 및 남은 전체 기한 내에서 best effort로 수행합니다. 프로세스 강제 종료·기한 소진·DB 장애에는 누락될 수 있으며 정확한 과금 정산에 쓰지 않습니다. 요청 원문·actor·토큰·동적 모델명은 라벨에 넣지 않습니다.

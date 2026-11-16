@@ -6,6 +6,7 @@ import threading
 from fastapi import Depends, FastAPI, Header, HTTPException
 
 from tests.local_fixtures import CONTENT, GENRES, OTT
+from tests.rag_fixtures import rag_response
 
 app = FastAPI()
 entered = threading.Event()
@@ -44,23 +45,9 @@ def ai(model: str, body: dict, x_goog_api_key: str = Header()):
     if x_goog_api_key != "local-fixture-ai-only":
         raise HTTPException(status_code=401)
     stage = body["systemInstruction"]["parts"][0]["text"].splitlines()[0]
-    data = json.loads(body["contents"][0]["parts"][0]["text"])
-    if stage == "persona-v1":
-        value = {"name": "로컬 가이드", "description": "모의 응답", "personaInstructions": "local fixture"}
-    elif stage == "interpret-v1":
-        value = {
-            "intent": "CHAT" if data["text"] in {"안녕", "hello"} else "RAG",
-            "query": data["text"],
-            "conditions": {},
-        }
-    else:
-        cards = data.get("cards")
-        value = {
-            "replyText": "로컬 모의 답변입니다",
-            "recommendations": None
-            if cards is None
-            else [{"contentId": c["content"]["contentId"], "reason": "합성 추천 이유"} for c in cards],
-        }
+    if stage != "persona-v1":
+        raise HTTPException(status_code=400)
+    value = {"name": "로컬 가이드", "description": "모의 응답", "personaInstructions": "local fixture"}
     return {"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
 
 
@@ -73,17 +60,14 @@ def recommendations(body: dict):
         if not released.wait(5):
             raise HTTPException(status_code=503)
     excluded = body.get("excludedContentIds", [])
-    picks = [] if CONTENT in excluded else [{"contentId": CONTENT, "evidence": ["합성 검색 근거"]}]
-    return {
-        "contractVersion": "recommend-search-v2",
-        "candidates": picks,
-        "metadata": {
-            "resultCount": len(picks),
-            "mappingVersion": "fixture",
-            "policyVersion": "fixture",
-            "embeddingProfile": {},
-        },
-    }
+    picks = (
+        []
+        if CONTENT in excluded
+        else [{"contentId": CONTENT, "reason": "합성 추천 이유", "evidence": ["overview"]}]
+    )
+    if body.get("contractVersion") != "recommend-rag-v1":
+        raise HTTPException(status_code=400)
+    return rag_response(picks, kind="OUT_OF_SCOPE" if body.get("query") in {"안녕", "hello"} else "RECOMMEND")
 
 
 @app.get("/internal/v1/contents", dependencies=[Depends(auth)])
@@ -97,7 +81,7 @@ def contents():
                     "runtimeMinutes": 90,
                     "genreIds": GENRES,
                     "description": "실제 작품이 아닙니다",
-                    "isAdult": True,
+                    "isAdult": False,
                 },
                 "watchProviders": [{"ottProviderId": OTT, "available": True}],
                 "externalRating": None,
