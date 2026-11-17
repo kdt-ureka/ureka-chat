@@ -9,9 +9,18 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from app.adapters.auth import Actor, actor_from_token
 from app.config import get_settings
 from app.errors import DomainError
-from app.schemas.personas import PreferenceEdit, Preferences
-from app.schemas.responses import ERROR_RESPONSES, Envelope, PersonaData, PersonaList, QuotaData
+from app.schemas.personas import OttEdit, PreferenceEdit, Preferences
+from app.schemas.responses import (
+    ERROR_RESPONSES,
+    ActivityData,
+    Envelope,
+    PersonaData,
+    PersonaList,
+    PreferencesData,
+    QuotaData,
+)
 from app.services.cleanup import cleanup_subject
+from app.services.mypage import activity, edit_otts, preferences
 from app.services.personas import create_persona, edit_preferences, list_personas
 from app.services.usage import get_quota
 from app.types import JsonObject
@@ -80,3 +89,18 @@ async def internal_auth(x_internal_token: Annotated[str | None, Header()] = None
 async def cleanup(cleanup_request_id: UUID, body: Cleanup) -> Response:
     await cleanup_subject(str(cleanup_request_id), body.subjectKind, str(body.subjectId))
     return Response(status_code=204)
+
+
+@router.get("/users/me/activity", response_model=Envelope[ActivityData])
+async def my_activity(request: Request, actor: CurrentActor) -> JSONResponse:
+    return envelope(request, await activity(actor))
+
+
+@router.get("/users/me/preferences", response_model=Envelope[PreferencesData])
+async def my_preferences(request: Request, actor: CurrentActor) -> JSONResponse:
+    return envelope(request, await preferences(actor))
+
+
+@router.patch("/users/me/preferences", response_model=Envelope[PreferencesData])
+async def patch_my_preferences(request: Request, actor: CurrentActor, body: OttEdit) -> JSONResponse:
+    return envelope(request, await edit_otts(request.app, actor, body))

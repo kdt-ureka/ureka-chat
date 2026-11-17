@@ -160,6 +160,16 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 
 탈퇴 정리는 한 번 요청하고 실패 시 같은 cleanupRequestId로 재시도합니다. 로컬 삭제와 COMPLETED 기록을 커밋한 뒤 204를 반환하며, 완료된 동일 요청은 삭제·완료시각 갱신 없이 204를 반환합니다. 지연 정리 단계를 추가하지 않습니다. chat은 기존 정리 기록과 로컬 잠금으로 이후 쓰기·늦은 worker 결과를 계속 차단합니다. 비회원 데이터의 회원 이관은 하지 않습니다.
 
+chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/pull/50) 승인/병합 전입니다. 실행 단계는 interpret/embedding/search/generate/backfill만 허용하며 M5의 고정 안내는 “요청 조건에 가까운 작품이에요.”입니다. 해석 후 조건부 시청 제외의 검색 전 전달은 [docs#51](https://github.com/kdt-ureka/ureka-docs/issues/51)에서 정합니다.
+
+## 마이페이지와 대화 삭제
+
+- `GET /api/chat/v1/users/me/activity`: 회원 본인의 시청 클릭 작품 수(`watchedCount`).
+- `GET /api/chat/v1/users/me/preferences`: 회원의 장르·시대와 활성 이용 OTT 조회. 커스텀 페르소나가 없으면 장르·시대는 빈 배열.
+- `PATCH /api/chat/v1/users/me/preferences`: `{ "ottProviderIds": [] }` 형태로 회원 이용 OTT만 변경. 빈 배열은 OTT 추가 필터 해제. 카탈로그의 유효한 UUID를 중복 없이 받고, 조회/검증 실패 시 저장값을 보존.
+- `DELETE /api/chat/v1/personas/{personaId}/conversation`: 본인 대화 삭제 후 본문 없는 204. 대화가 없어도 접근 가능한 페르소나면 204이며, 처리 중 요청이 있으면 409 `CHAT_REQUEST_IN_PROGRESS` / “답변 생성 후 다시 시도해 주세요”.
+
+대화 삭제는 메시지·요청·연결된 추천 결과와 채팅 멱등 기록을 정리하고, 페르소나·취향·시청 기록·사용량은 유지합니다. 접수/worker 저장과 같은 actor 잠금으로 직렬화합니다. 마이페이지 API는 회원만 사용하며 기존 JWT 규칙을 따릅니다. 이용 OTT의 기준은 `chat.user_ott_providers`이고, 변경은 이후 접수된 추천에 적용됩니다. 이미 접수된 요청의 snapshot은 바꾸지 않습니다. 추가 환경변수나 DB migration은 없습니다.
 
 ## worker 유휴 반복 설정
 

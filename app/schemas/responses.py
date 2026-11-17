@@ -180,3 +180,11 @@ class WatchData(PublicModel):
 ERROR_RESPONSES = {
     status: {"model": ErrorEnvelope} for status in (400, 401, 403, 404, 405, 409, 429, 500, 502, 503, 504)
 }
+
+
+class ActivityData(PublicModel):
+    watchedCount: int = Field(ge=0)
+
+
+class PreferencesData(PublicModel):
+    preferences: PublicPreferences

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.adapters.auth import Actor
 from app.errors import invalid
+from app.repositories.preferences import active_ott_ids
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
@@ -71,6 +72,8 @@ async def snapshot(
     preferences = {
         key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
     }
+    if actor.user_id is not None:
+        preferences["ottProviderIds"] = await active_ott_ids(conn, actor)
     if "genreIds" in body:
         preferences = {**preferences, "genreIds": body["genreIds"]}
     conditions = deepcopy(body.get("conditions", {}))

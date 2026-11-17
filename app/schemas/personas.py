@@ -43,3 +43,17 @@ class PreferenceEdit(BaseModel):
         if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Provide name or preferences without explicit null")
         return self
+
+
+class OttEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    ottProviderIds: list[str]
+
+    @field_validator("ottProviderIds")
+    @classmethod
+    def valid_ids(cls, values: list[str]) -> list[str]:
+        from uuid import UUID
+
+        if len(set(values)) != len(values) or any(str(UUID(value)) != value for value in values):
+            raise ValueError("IDs must be distinct canonical UUIDs")
+        return values
