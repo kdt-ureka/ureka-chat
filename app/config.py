@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     ai_max_attempts: int = Field(default=3, ge=1, le=4)
 
     service_name: str = "ureka-chat"
+    chat_worker_poll_interval_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
+    chat_worker_maintenance_interval_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     database_url: str = ""
     auth_contract_mode: str = "jwt"
     api_docs_enabled: bool = False
