@@ -21,6 +21,7 @@ def isolated_database():
     if not parsed.database or parsed.database != "ureka_chat_test":
         pytest.fail("Integration tests require an explicit isolated ureka_chat_test database")
     os.environ["DATABASE_URL"] = url
+    os.environ["RECOMMEND_COMPLETION_RESERVE_SECONDS"] = "2"
     get_settings.cache_clear()
     # Explicit test database only; never touch the separate local demo database.
     with psycopg.connect(url.replace("postgresql+psycopg:", "postgresql:")) as connection:

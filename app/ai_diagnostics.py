@@ -9,17 +9,8 @@ from app.tracing import current_chat_request_id
 
 logger = logging.getLogger("app.ai")
 
-FIELD_TYPES = {
-    "intent": "enum(CHAT,RAG)",
-    "query": "string",
-    "conditions": "object",
-    "conditions.genreIds": "array",
-    "conditions.situationIds": "array",
-    "conditions.moodIds": "array",
-    "conditions.minRuntimeMinutes": "integer",
-    "conditions.maxRuntimeMinutes": "integer",
-    "conditions.excludeWatched": "boolean",
-}
+FIELD_TYPES = {"name": "string", "description": "string", "personaInstructions": "string"}
+
 ERROR_TYPES = frozenset(
     {
         "bool_type",

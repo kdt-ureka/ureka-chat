@@ -19,8 +19,6 @@ class Settings(BaseSettings):
     ai_mode: str = "disabled"
     ai_api_key: SecretStr = SecretStr("")
     ai_base_url: str = "https://generativelanguage.googleapis.com"
-    ai_interpret_model: str = "gemini-3.1-flash-lite"
-    ai_answer_model: str = "gemini-3.1-flash-lite"
     ai_persona_model: str = "gemini-3.1-flash-lite"
     ai_max_attempts: int = Field(default=3, ge=1, le=4)
 
@@ -34,6 +32,7 @@ class Settings(BaseSettings):
     jwt_public_key_file: str = ""
     jwt_issuer: str = "ureka-auth"
     internal_service_token: str = Field(default="", validation_alias="INTERNAL_SERVICE_TOKEN")
+    recommend_completion_reserve_seconds: float | None = Field(default=None, gt=0, lt=15, allow_inf_nan=False)
     recommend_base_url: str = "http://recommend:8080"
     content_base_url: str = "http://content:8080"
 

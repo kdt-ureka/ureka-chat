@@ -76,12 +76,15 @@ def test_input_has_safe_field_details(flow):
 
 
 def test_conditions_persist_and_clear(flow):
-    client, headers, _, _, _, calls = flow
+    client, headers, _, _, result, calls = flow
+    result["effectiveConditions"] = {"maxRuntimeMinutes": 30, "genreIds": GENRES[:1]}
     assert recommend(flow, conditions={"maxRuntimeMinutes": 30, "genreIds": GENRES[:1]}).status_code == 201
     assert recommend(flow, conditions={"genreIds": []}).status_code == 201
-    assert calls[-1]["conditions"] == {"maxRuntimeMinutes": 30, "genreIds": []}, "DOC-CONDITIONS"
+    assert calls[-1]["conditions"] == {"genreIds": GENRES}, "RAG-GENRE-SCREEN"
+    assert calls[-1]["previousInterpretation"]["effectiveConditions"] == result["effectiveConditions"]
     assert recommend(flow, finalOverrides={"maxRuntimeMinutes": 20}).status_code == 201
-    assert calls[-1]["conditions"]["maxRuntimeMinutes"] == 20
+    assert calls[-1]["finalOverrides"] == {"maxRuntimeMinutes": 20}
+    assert "maxRuntimeMinutes" not in calls[-1]["conditions"]
 
 
 def test_custom_chat_automatically_excludes_previous(flow):

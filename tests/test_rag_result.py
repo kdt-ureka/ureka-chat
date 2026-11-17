@@ -1,0 +1,288 @@
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.config import get_settings
+from app.errors import DomainError
+from app.services.results import resolve_result
+from tests.rag_fixtures import rag_response
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "synthetic-token")
+    monkeypatch.setenv("RECOMMEND_COMPLETION_RESERVE_SECONDS", "2")
+    get_settings.cache_clear()
+    app = FastAPI()
+    calls = []
+    snap = {
+        "contextMessageIds": [],
+        "providerInput": {
+            "requestId": "synthetic-request",
+            "text": "안녕",
+            "preferences": {"genreIds": [], "ottProviderIds": [], "eraIds": []},
+            "conditions": {},
+            "excludedContentIds": [],
+            "targetCount": 3,
+            "personaInstructions": "private",
+            "conversationMessages": [{"text": "private history"}],
+            "personaType": "custom",
+        },
+        "screenConditions": {},
+        "finalOverrides": {},
+        "previousInterpretation": None,
+    }
+    response = rag_response(kind="OUT_OF_SCOPE")
+
+    def transport(request):
+        calls.append(request)
+        if request.url.path == "/internal/v1/recommendations":
+            return httpx.Response(200, json=response)
+        return httpx.Response(500)
+
+    app.state.provider_transport = httpx.MockTransport(transport)
+    yield app, calls, snap, response
+    get_settings.cache_clear()
+
+
+def test_general_input_delegates_once_without_chat_ai(setup):
+    app, calls, snap, _ = setup
+    try:
+        result, cards = asyncio.run(resolve_result(app, snap))
+    except DomainError:
+        result, cards = {}, None
+    assert [x.url.path for x in calls] == ["/internal/v1/recommendations"], "RAG-NO-CHAT-AI"
+    assert cards is None and "콘텐츠 추천" in result["replyText"], "RAG-FIXED-OUT-OF-SCOPE"
+    body = json.loads(calls[0].content)
+    assert set(body) == {
+        "contractVersion",
+        "requestId",
+        "deadlineAt",
+        "requestKind",
+        "query",
+        "preferences",
+        "conditions",
+        "finalOverrides",
+        "previousInterpretation",
+        "excludedContentIds",
+        "targetCount",
+    }, "RAG-NO-PRIVATE-CONTEXT"
+
+
+def test_recommend_deadline_reserves_completion_time(setup):
+    app, calls, snap, _ = setup
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=15)
+    asyncio.run(resolve_result(app, snap, deadline))
+    sent = datetime.fromisoformat(json.loads(calls[0].content)["deadlineAt"])
+    assert (deadline - sent).total_seconds() == 2, "RAG-RESERVED-COMPLETION-BUDGET"
+
+
+def test_missing_reserve_fails_before_upstream(setup, monkeypatch):
+    app, calls, snap, _ = setup
+    monkeypatch.delenv("RECOMMEND_COMPLETION_RESERVE_SECONDS")
+    get_settings.cache_clear()
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap))
+    assert exc.value.status == 503 and not calls, "RAG-REQUIRED-RESERVE-CONFIG"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda r: r.update(contractVersion="recommend-search-v2"),
+        lambda r: r.update(shortage=True),
+        lambda r: r.update(recommendations=[]),
+        lambda r: r["interpretation"].update(schemaVersion="other"),
+        lambda r: r.update(unrecognized=True),
+        lambda r: r["metadata"].update(resultCount=True),
+    ],
+)
+def test_invalid_response_is_upstream_error(setup, mutate):
+    app, _, snap, response = setup
+    mutate(response)
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap))
+    assert exc.value.status == 502, "RAG-STRICT-RESPONSE-CONTRACT"
+
+
+def test_final_conditions_and_previous_state_are_separate(setup):
+    app, calls, snap, _ = setup
+    previous = rag_response()["interpretation"]
+    previous["effectiveConditions"] = {"maxRuntimeMinutes": 30}
+    snap.update(
+        previousInterpretation=previous,
+        screenConditions={"maxRuntimeMinutes": 90},
+        finalOverrides={"maxRuntimeMinutes": 60},
+    )
+    asyncio.run(resolve_result(app, snap))
+    body = json.loads(calls[0].content)
+    assert body["conditions"] == {"maxRuntimeMinutes": 90}, "RAG-SCREEN-CONDITIONS-SEPARATE"
+    assert body["finalOverrides"] == {"maxRuntimeMinutes": 60}
+    assert body["previousInterpretation"] == previous
+
+
+def test_genre_request_has_null_query(setup):
+    app, calls, snap, _ = setup
+    snap["requestKind"] = "GENRE"
+    snap["screenConditions"] = {"genreIds": [str(uuid4()) for _ in range(3)]}
+    asyncio.run(resolve_result(app, snap))
+    body = json.loads(calls[0].content)
+    assert body["requestKind"] == "GENRE" and body["query"] is None, "RAG-GENRE-SKIPS-INTERPRET"
+
+
+def test_tv_runtime_ignored_requires_notice(setup):
+    app, _, snap, response = setup
+    response.clear()
+    response.update(
+        rag_response(
+            [{"contentId": str(uuid4()), "reason": "근거", "evidence": ["overview"]} for _ in range(3)]
+        )
+    )
+    response["interpretation"]["filters"] = {"media": "series"}
+    response["metadata"]["ignoredConditions"] = [
+        {"field": "filters.runtimeMin", "reason": "TV_RUNTIME_UNAVAILABLE"}
+    ]
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap))
+    assert exc.value.status == 502, "RAG-TV-RUNTIME-NOTICE"
+
+
+def test_inflight_recommend_is_cancelled_at_reserved_deadline(setup, monkeypatch):
+    import time
+
+    import app.services.rag_result as service
+
+    app, calls, snap, response = setup
+
+    async def delayed(*args, **kwargs):
+        calls.append("recommend")
+        await asyncio.sleep(0.4)
+        return response
+
+    monkeypatch.setattr(service, "call_provider", delayed)
+    started = time.monotonic()
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap, datetime.now(timezone.utc) + timedelta(seconds=2.05)))
+    assert exc.value.code == "AI_TIMEOUT" and len(calls) == 1
+    assert time.monotonic() - started < 0.25, "RAG-INFLIGHT-DEADLINE"
+
+
+@pytest.fixture
+def watched_db(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import app.services.rag_result as service
+
+    queries, watched = [], []
+
+    class Connection:
+        async def execute(self, statement, params):
+            queries.append((str(statement), params))
+            return SimpleNamespace(scalars=lambda: iter(watched))
+
+    @asynccontextmanager
+    async def database():
+        yield Connection()
+
+    monkeypatch.setattr(service, "database", database)
+    return queries, watched
+
+
+def test_confirmed_watched_is_excluded_before_recommend(setup, watched_db):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    queries, watched = watched_db
+    first, second = sorted([str(uuid4()), str(uuid4())])
+    watched.extend([second, first])
+    snap["providerInput"]["excludedContentIds"] = [first]
+    snap["finalOverrides"] = {"excludeWatched": True}
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    asyncio.run(resolve_result(app, snap, actor=actor))
+    body = json.loads(calls[0].content)
+    assert body["excludedContentIds"] == [first, second], "RAG-CONFIRMED-WATCHED-PREFILTER"
+    assert queries[0][1]["actor"] == actor.actor_id
+    assert "actor_id=:actor" in queries[0][0]
+    assert actor.actor_id not in calls[0].content.decode()
+    assert snap["providerInput"]["excludedContentIds"] == [first]
+
+
+@pytest.mark.parametrize("override", [None, False])
+def test_unconfirmed_watched_is_not_prematurely_excluded(setup, watched_db, override):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    queries, watched = watched_db
+    watched.append(str(uuid4()))
+    snap["screenConditions"] = {"excludeWatched": True}
+    snap["previousInterpretation"] = rag_response(effective={"excludeWatched": True})["interpretation"]
+    if override is not None:
+        snap["finalOverrides"] = {"excludeWatched": override}
+    asyncio.run(resolve_result(app, snap, actor=Actor(str(uuid4()), "MEMBER", str(uuid4()), None)))
+    assert json.loads(calls[0].content)["excludedContentIds"] == [], "RAG-UNCONFIRMED-WATCHED-PRIORITY"
+    assert not queries, "RAG-UNCONFIRMED-WATCHED-PRIORITY"
+
+
+@pytest.mark.parametrize("count", [1000, 1001])
+def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    _, watched = watched_db
+    watched.extend(str(uuid4()) for _ in range(count - 1))
+    snap["providerInput"]["excludedContentIds"] = [str(uuid4())]
+    snap["finalOverrides"] = {"excludeWatched": True}
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    if count == 1000:
+        asyncio.run(resolve_result(app, snap, actor=actor))
+        assert len(json.loads(calls[0].content)["excludedContentIds"]) == 1000, "RAG-EXCLUSION-CAP"
+    else:
+        try:
+            asyncio.run(resolve_result(app, snap, actor=actor))
+        except DomainError as exc:
+            assert exc.status == 400 and not calls, "RAG-EXCLUSION-CAP"
+        else:
+            pytest.fail("RAG-EXCLUSION-CAP")
+
+
+def test_m5_uses_fixed_fallback_headline(setup):
+    app, _, snap, response = setup
+    identity = str(uuid4())
+    response.clear()
+    response.update(
+        rag_response(
+            [{"contentId": identity, "reason": "안전 대체 이유", "evidence": ["overview"]}], generated=False
+        )
+    )
+
+    def provider(request):
+        return httpx.Response(
+            200,
+            json=response
+            if request.method == "POST"
+            else {"items": [{"content": {"contentId": identity, "title": "합성 작품"}}]},
+        )
+
+    app.state.provider_transport = httpx.MockTransport(provider)
+    result, _ = asyncio.run(resolve_result(app, snap))
+    assert result["replyText"].startswith("요청 조건에 가까운 작품이에요."), "RAG-M5-HEADLINE"
+    assert result["aiGenerated"] is False
+
+
+@pytest.mark.parametrize("stage", ["interpret", "embedding", "search", "generate", "backfill", "rerank"])
+def test_execution_stage_allowlist(setup, stage):
+    app, _, snap, response = setup
+    response["metadata"]["execution"] = {stage: {"attempts": 1}}
+    try:
+        asyncio.run(resolve_result(app, snap))
+        accepted = True
+    except DomainError as exc:
+        assert exc.status == 502
+        accepted = False
+    assert accepted == (stage != "rerank"), "RAG-EXECUTION-STAGE-ALLOWLIST"

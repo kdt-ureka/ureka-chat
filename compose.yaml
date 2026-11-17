@@ -69,6 +69,8 @@ services:
       API_DOCS_ENABLED: 'true'
       JWT_PUBLIC_KEY_FILE: /fixtures-public/public.pem
       INTERNAL_SERVICE_TOKEN: local-fixture-internal-only
+      # Synthetic fixture budget only; deployment must choose its own measured value.
+      RECOMMEND_COMPLETION_RESERVE_SECONDS: 2
       RECOMMEND_BASE_URL: http://providers:8080
       CONTENT_BASE_URL: http://providers:8080
     volumes:
