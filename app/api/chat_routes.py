@@ -24,7 +24,7 @@ from app.schemas.responses import (
     WatchData,
 )
 from app.services.chat import accept_chat, request_state
-from app.services.history import conversations, messages, persona_conversation
+from app.services.history import conversations, delete_conversation, messages, persona_conversation
 from app.services.recommendations import recommend
 from app.services.usage import get_quota
 from app.services.watch_clicks import watch_click
@@ -170,3 +170,9 @@ async def chat(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@router.delete("/personas/{persona_id}/conversation", status_code=204)
+async def remove_conversation(actor: CurrentActor, persona_id: UUID) -> Response:
+    await delete_conversation(actor, str(persona_id))
+    return Response(status_code=204)

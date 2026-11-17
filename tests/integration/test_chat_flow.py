@@ -586,7 +586,7 @@ def test_documented_api_paths(flow):
     assert response.status_code == 200, "AC-T29-PROTECTED"
     paths = client.get("/openapi.json").json()["paths"]
     assert "/api/chat/v1/personas/{persona_id}/chat-requests" in paths
-    assert "/api/chat/v1/users/me/activity" not in paths
+    assert "/api/chat/v1/users/me/activity" in paths
 
 
 def test_zero_recommendation_is_a_result(flow):

@@ -142,3 +142,35 @@ async def messages(actor: Actor, conversation: str | None, limit: int, cursor: s
         ],
         "nextCursor": encode_cursor(rows[limit - 1]["sequence_no"]) if len(rows) > limit else None,
     }
+
+
+async def delete_conversation(actor: Actor, persona: str) -> None:
+    async with database() as conn:
+        # Same subject/participant lock as acceptance and worker commit: serialize
+        # deletion with new messages and reject an executing request atomically.
+        await ensure_actor(conn, actor)
+        await owned_persona(conn, actor, persona)
+        conversation = await conn.scalar(
+            text(
+                "SELECT conversation_id FROM chat.conversations WHERE actor_id=:actor AND persona_id=:persona FOR UPDATE"
+            ),
+            {"actor": actor.actor_id, "persona": persona},
+        )
+        if conversation is not None:
+            busy = await conn.scalar(
+                text("SELECT 1 FROM chat.chat_requests WHERE conversation_id=:id AND status='PROCESSING'"),
+                {"id": conversation},
+            )
+            if busy:
+                raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변 생성 후 다시 시도해 주세요")
+            # Existing FKs cascade messages, requests, linked runs and items.
+            await conn.execute(
+                text("DELETE FROM chat.conversations WHERE conversation_id=:id"), {"id": conversation}
+            )
+        await conn.execute(
+            text(
+                "DELETE FROM chat.idempotency_keys WHERE actor_id=:actor AND scope_persona_id=:persona "
+                "AND endpoint_key='POST /personas/{personaId}/chat-requests'"
+            ),
+            {"actor": actor.actor_id, "persona": persona},
+        )

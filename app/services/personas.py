@@ -14,6 +14,7 @@ from app.errors import DomainError, not_found
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
+from app.repositories.preferences import active_ott_ids
 from app.schemas.personas import PreferenceEdit, Preferences
 from app.services.idempotency import begin_key, finish_key
 from app.types import JsonObject
@@ -65,6 +66,13 @@ async def list_personas(actor: Actor) -> JsonObject:
             .mappings()
             .all()
         )
+        selected_otts = await active_ott_ids(conn, actor)
+    for row in rows:
+        if row["kind"] == "CUSTOM":
+            row["definition"]["preferences"] = {
+                **row["definition"].get("preferences", {}),
+                "ottProviderIds": selected_otts,
+            }
     return {
         "systemPersonas": [serialize_persona(x) for x in rows if x["kind"] == "SYSTEM"],
         "customPersona": next((serialize_persona(x) for x in rows if x["kind"] == "CUSTOM"), None),
@@ -159,6 +167,11 @@ async def edit_preferences(app: FastAPI, actor: Actor, identity: str, body: Pref
         if persona["kind"] != "CUSTOM":
             raise not_found()
         definition = dict(persona["definition"])
+        if body.preferences is None:
+            definition["preferences"] = {
+                **definition.get("preferences", {}),
+                "ottProviderIds": await active_ott_ids(conn, actor),
+            }
         if body.preferences is not None:
             prefs = body.preferences.model_dump()
             if "eraIds" not in body.preferences.model_fields_set:
