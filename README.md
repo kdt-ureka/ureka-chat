@@ -160,4 +160,17 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 
 탈퇴 정리는 한 번 요청하고 실패 시 같은 cleanupRequestId로 재시도합니다. 로컬 삭제와 COMPLETED 기록을 커밋한 뒤 204를 반환하며, 완료된 동일 요청은 삭제·완료시각 갱신 없이 204를 반환합니다. 지연 정리 단계를 추가하지 않습니다. chat은 기존 정리 기록과 로컬 잠금으로 이후 쓰기·늦은 worker 결과를 계속 차단합니다. 비회원 데이터의 회원 이관은 하지 않습니다.
 
-chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/pull/50) 승인/병합 전입니다. 실행 단계는 interpret/embedding/search/generate/backfill만 허용하며 M5의 고정 안내는 “요청 조건에 가까운 작품이에요.”입니다. 해석 후 조건부 시청 제외의 검색 전 전달은 [docs#51](https://github.com/kdt-ureka/ureka-docs/issues/51)에서 정합니다.
+
+## worker 유휴 반복 설정
+
+| 환경변수 | 기본값 | 용도 |
+|---|---:|---|
+| CHAT_WORKER_POLL_INTERVAL_SECONDS | 0.5 | 일감이 없을 때만 대기하는 초수 |
+| CHAT_WORKER_MAINTENANCE_INTERVAL_SECONDS | 5 | 만료 비회원·오래된 추천·만료 멱등 키 정리 주기(초) |
+
+두 값은 양수·유한수만 허용하며 worker 시작 시 읽습니다. 변경 후 worker를 재시작해야 합니다. Compose에서는 같은 이름의 환경변수나 저장소 .env로 조절하며, CN 배포에서는 worker 컨테이너 환경에 주입합니다.
+
+시작 시 정리를 한 번 수행하고, 다음 주기는 정리 완료 시점의 단조 시계를 기준으로 잡습니다. 일감 처리 후에는 폴링 대기 없이 즉시 다음 일감을 확인합니다. 정리와 일감 처리는 동일 루프에서 순차 실행하므로 진행 중 작업·정리가 길면 다음 정리도 늦어지며 밀린 횟수를 몰아서 실행하지 않습니다.
+
+기존 15초 처리 기한과 오래된 추천 판정 기준은 유지합니다. 새 요청 발견까지의 대기와 선행 작업·정리 시간도 접수 후 기한을 소모하므로 큰 폴링값은 응답/타임아웃에 영향을 줍니다. 만료 데이터 정리 반영은 다음 정리 실행까지 지연될 수 있습니다. 기본값에서 빈 상태의 SQL은 단순 계산상 초당 약40개에서 약2.6개로 줄지만 실제 CPU·DB 부하·응답 지연·AWS 비용은 배포 환경에서 실측해야 합니다.
+chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/pull/50)에 반영되었습니다. 실행 단계는 interpret/embedding/search/generate/backfill만 허용하며 M5의 고정 안내는 “요청 조건에 가까운 작품이에요.”입니다. 해석 후 조건부 시청 제외의 검색 전 전달은 [docs#51](https://github.com/kdt-ureka/ureka-docs/issues/51)에서 정합니다.
