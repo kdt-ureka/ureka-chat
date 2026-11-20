@@ -9,7 +9,7 @@ import pytest
 
 from app.main import app
 from tests.integration.test_persona_api import GENRES, SYSTEM
-from tests.rag_fixtures import rag_response
+from tests.rag_fixtures import condition_notice, rag_response
 
 CONTENT = str(uuid4())
 OTT = str(uuid4())
@@ -31,6 +31,8 @@ def flow(api):
     def transport(request):
         if request.url.path == "/internal/v1/recommendations":
             calls.append(json.loads(request.content))
+            if "contractResponse" in result:
+                return httpx.Response(200, json=result["contractResponse"])
             if "recommendations" not in result:
                 return httpx.Response(200, json={})
             items = [{**x, "evidence": ["overview"]} for x in (result["recommendations"] or [])]
@@ -640,3 +642,64 @@ def test_recent_conversation_order(flow):
     cursor = response.json()["data"]["nextCursor"]
     page = client.get("/api/chat/v1/conversations", params={"cursor": cursor, "limit": 1}, headers=headers)
     assert page.json()["data"]["items"][0]["conversationId"] == newer
+
+
+def send_chat(flow, persona, query):
+    client, headers, *_ = flow
+    response = client.post(
+        f"/api/chat/v1/personas/{persona}/chat-requests",
+        json={"text": query},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    state = client.get(f"/api/chat/v1/chat-requests/{chunks[0]['chatRequestId']}", headers=headers).json()[
+        "data"
+    ]["chatRequest"]
+    return response, state
+
+
+def test_condition_notice_persists_without_cards(flow):
+    _, _, _, url, result, _ = flow
+    persona = create_custom(flow)
+    notice = condition_notice()
+    result["contractResponse"] = notice
+    response, state = send_chat(flow, persona, "작품 빼줘")
+    assert "event: delta" in response.text and "event: done" in response.text, "AC-T3-NOTICE-STORED"
+    assert "event: result" not in response.text, "AC-T3-NOTICE-STORED"
+    assert state["status"] == "COMPLETED", "AC-T3-NOTICE-STORED"
+    assert "작품 제목으로 제외할 수 없어요" in state["assistantMessage"]["text"], "AC-T3-NOTICE-STORED"
+    with psycopg.connect(url) as conn:
+        versions = conn.execute(
+            "SELECT payload->'executionVersions' FROM chat.messages WHERE role='ASSISTANT'"
+        ).fetchone()[0]
+        assert conn.execute("SELECT count(*) FROM chat.recommendation_runs").fetchone()[0] == 0, (
+            "AC-T3-NOTICE-STORED"
+        )
+    assert versions["messageCode"] == notice["messageCode"], "AC-T3-NOTICE-STORED"
+    assert versions["interpretation"] == notice["interpretation"], "AC-T3-NOTICE-STORED"
+
+
+def test_condition_notice_followup_restores_context(flow):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    send_chat(flow, persona, "추천해줘")
+    notice = condition_notice(filters={"excludeTitles": ["작품"], "genresAny": [18]})
+    result["contractResponse"] = notice
+    send_chat(flow, persona, "작품 빼줘")
+    for query in ("응", "다른 3편 추천해 줘"):
+        response, _ = send_chat(flow, persona, query)
+        assert "event: done" in response.text, "AC-T4-NOTICE-RESTORE"
+        assert calls[-1]["previousInterpretation"] == notice["interpretation"], "AC-T4-NOTICE-RESTORE"
+        assert calls[-1]["query"] == query and calls[-1]["excludedContentIds"] == [CONTENT], (
+            "AC-T4-NOTICE-RESTORE"
+        )
+    result["contractResponse"] = rag_response()
+    query = "제목으로 제외하는 조건은 빼줘"
+    _, state = send_chat(flow, persona, query)
+    assert state["assistantMessage"]["text"].startswith("조건에 맞는 작품을 찾지 못했어요."), (
+        "AC-T4-NOTICE-RESTORE"
+    )
+    assert calls[-1]["previousInterpretation"] == notice["interpretation"], "AC-T4-NOTICE-RESTORE"
+    assert calls[-1]["query"] == query and calls[-1]["excludedContentIds"] == [CONTENT], (
+        "AC-T4-NOTICE-RESTORE"
+    )

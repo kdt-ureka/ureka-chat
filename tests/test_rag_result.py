@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from app.config import get_settings
 from app.errors import DomainError
 from app.services.results import resolve_result
-from tests.rag_fixtures import rag_response
+from tests.rag_fixtures import condition_notice, rag_response
 
 
 @pytest.fixture
@@ -286,3 +286,82 @@ def test_execution_stage_allowlist(setup, stage):
         assert exc.status == 502
         accepted = False
     assert accepted == (stage != "rerank"), "RAG-EXECUTION-STAGE-ALLOWLIST"
+
+
+@pytest.mark.parametrize(
+    ("code", "filters"),
+    [
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "excludeTitles": ["다른 작품"]}),
+        ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}),
+        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode", "referenceTitles": ["작품"]}),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 0}),
+    ],
+)
+def test_condition_notice_contract(setup, code, filters):
+    app, calls, snap, response = setup
+    response.update(condition_notice(code, filters=filters))
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert cards is None and result["executionVersions"]["messageCode"] == code, "AC-T1-NOTICE-CONTRACT"
+    assert len(calls) == 1, "AC-T1-NOTICE-CONTRACT"
+
+    wrong_code = (
+        "REFERENCE_TITLE_UNSUPPORTED" if code == "EXCLUDE_TITLE_UNSUPPORTED" else "EXCLUDE_TITLE_UNSUPPORTED"
+    )
+    for mutation in [
+        {"messageCode": wrong_code},
+        {"messageCode": "M1"},
+        {"shortage": True},
+        {"recommendations": []},
+        {"notice": "문구"},
+        {"responseType": "OUT_OF_SCOPE"},
+        {"metadata": {**response["metadata"], "policyVersion": "v2"}},
+        {
+            "metadata": {
+                **response["metadata"],
+                "execution": {"interpret": {"attempts": 1}, "search": {"attempts": 1}},
+            }
+        },
+        {"interpretation": {**response["interpretation"], "intent": "clarify"}},
+    ]:
+        original = response.copy()
+        response.update(mutation)
+        with pytest.raises(DomainError, match="AI_UPSTREAM_ERROR"):
+            try:
+                asyncio.run(resolve_result(app, snap))
+            except DomainError as exc:
+                assert exc.status == 502, "AC-T1-NOTICE-CONTRACT"
+                raise
+            pytest.fail("AC-T1-NOTICE-CONTRACT")
+        response.update(original)
+
+    snap["requestKind"] = "GENRE"
+    try:
+        asyncio.run(resolve_result(app, snap))
+    except DomainError as exc:
+        assert exc.status == 502, "AC-T1-NOTICE-CONTRACT"
+    else:
+        pytest.fail("AC-T1-NOTICE-CONTRACT")
+
+
+def test_condition_notice_and_empty_result_text(setup):
+    app, calls, snap, response = setup
+    response.update(condition_notice(filters={"media": "series", "excludeTitles": ["작품"]}))
+    policy = "드라마·예능은 러닝타임 조건을 적용하지 못했어요."
+    response["metadata"]["ignoredConditions"] = [
+        {"field": "filters.runtimeMin", "reason": "TV_RUNTIME_UNAVAILABLE"},
+        {"field": "effectiveConditions.minRuntimeMinutes", "reason": "TV_RUNTIME_UNAVAILABLE"},
+    ]
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert result["replyText"] == (
+        "지금은 작품 제목으로 제외할 수 없어요. 제목으로 제외하는 조건을 빼고 다시 요청해 주세요. " + policy
+    ), "AC-T2-NOTICE-TEXT"
+    assert cards is None and len(calls) == 1, "AC-T2-NOTICE-TEXT"
+
+    response.update(rag_response())
+    response["interpretation"]["filters"] = {"people": ["배우"]}
+    response["notice"] = "인물 이름이나 다른 조건을 바꿔 다시 요청해 보세요. " + policy
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert result["replyText"] == (
+        "조건에 맞는 작품을 찾지 못했어요. 인물 이름이나 다른 조건을 바꿔 다시 요청해 보세요. " + policy
+    ), "AC-T2-NOTICE-TEXT"
+    assert cards == [], "AC-T2-NOTICE-TEXT"

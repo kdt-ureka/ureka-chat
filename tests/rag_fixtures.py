@@ -43,3 +43,15 @@ def rag_response(items=None, *, kind="RECOMMEND", generated=True, effective=None
             "ignoredConditions": [],
         },
     }
+
+
+def condition_notice(code="EXCLUDE_TITLE_UNSUPPORTED", *, filters=None):
+    response = rag_response(kind="OUT_OF_SCOPE")
+    response.update(responseType="CONDITION_NOTICE", messageCode=code)
+    response["interpretation"].update(
+        intent="refine",
+        semanticQuery="추천",
+        filters={"excludeTitles": ["작품"]} if filters is None else filters,
+    )
+    response["metadata"]["execution"] = {"interpret": {"attempts": 1}}
+    return response

@@ -59,7 +59,7 @@ async def snapshot(
             "ON m.message_id=r.assistant_message_id "
             "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
             "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
-            "AND m.payload->'executionVersions'->>'responseType' IN ('RECOMMEND','CLARIFY') "
+            "AND m.payload->'executionVersions'->>'responseType' IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE') "
             "UNION ALL SELECT execution_versions->'interpretation',completed_at,run_id "
             "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
             "AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY') "

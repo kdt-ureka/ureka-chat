@@ -24,6 +24,14 @@ M5 = "요청 조건에 가까운 작품이에요."
 M3 = "콘텐츠 추천을 찾아 드리는 일만 할 수 있어요. 어떤 기분이나 상황인지 알려주세요."
 TITLE_UNAVAILABLE = "제목으로 작품을 찾는 기능은 아직 준비 중이에요. 원하는 분위기나 조건을 알려주세요."
 
+CONDITION_NOTICE_TEXT = {
+    "REFERENCE_TITLE_UNSUPPORTED": "지금은 특정 작품과 비슷한 작품을 찾기 어려워요. 대신 원하는 장르나 분위기를 알려 주세요.",
+    "EXCLUDE_TITLE_UNSUPPORTED": "지금은 작품 제목으로 제외할 수 없어요. 제목으로 제외하는 조건을 빼고 다시 요청해 주세요.",
+    "EPISODE_TARGET_UNSUPPORTED": "지금은 특정 회차를 골라 추천할 수 없어요. 시리즈나 예능 프로그램 단위로 다시 요청해 주세요.",
+    "TV_RUNTIME_UNSUPPORTED": "TV는 러닝타임을 확인할 수 없어요. 시간 조건을 빼고 다시 요청해 주세요.",
+}
+TV_RUNTIME_NOTICE = "드라마·예능은 러닝타임 조건을 적용하지 못했어요."
+
 
 def bad_response() -> DomainError:
     return DomainError(502, "AI_UPSTREAM_ERROR", "")
@@ -52,13 +60,13 @@ async def resolve_rag_result(
     recommend_deadline = deadline - timedelta(seconds=reserve)
     remaining(recommend_deadline)
     context = deepcopy(snapshot["providerInput"])
-    previous = snapshot.get("previousInterpretation")
+    genre = snapshot.get("requestKind") == "GENRE"
+    previous = None if genre else snapshot.get("previousInterpretation")
     if previous is not None:
         try:
             RagInterpretation.model_validate(previous)
         except (ValidationError, ValueError, RecursionError):
             raise DomainError(400, "COMMON_INVALID_INPUT", "새 추천 상담을 시작해 주세요") from None
-    genre = snapshot.get("requestKind") == "GENRE"
     conditions = deepcopy(snapshot.get("screenConditions", {}))
     if genre:
         conditions["genreIds"] = context["preferences"]["genreIds"]
@@ -105,9 +113,11 @@ async def resolve_rag_result(
         response = RagResponse.model_validate(raw)
     except (ValidationError, ValueError, RecursionError):
         raise bad_response() from None
+    if genre and response.responseType == "CONDITION_NOTICE":
+        raise bad_response()
     state = response.interpretation.model_dump(exclude_unset=True)
     effective = state["effectiveConditions"]
-    if effective.get("excludeWatched") and actor is not None:
+    if response.responseType == "RECOMMEND" and effective.get("excludeWatched") and actor is not None:
         excluded.update(
             confirmed_watched if confirmed_watched is not None else await watched_content_ids(actor)
         )
@@ -157,6 +167,10 @@ async def resolve_rag_result(
                 raise bad_response() from None
     if response.responseType == "OUT_OF_SCOPE":
         reply = TITLE_UNAVAILABLE if response.messageCode == "TITLE_SEARCH_UNAVAILABLE" else M3
+    elif response.responseType == "CONDITION_NOTICE":
+        reply = CONDITION_NOTICE_TEXT[response.messageCode]
+        if response.metadata.ignoredConditions:
+            reply += " " + TV_RUNTIME_NOTICE
     elif response.responseType == "CLARIFY":
         reply = response.notice
     else:
@@ -173,6 +187,8 @@ async def resolve_rag_result(
         "effectiveConditions": effective,
         "aiGenerated": response.aiGenerated,
     }
+    if response.responseType == "CONDITION_NOTICE":
+        versions["messageCode"] = response.messageCode
     return {
         "replyText": reply,
         "recommendations": None
