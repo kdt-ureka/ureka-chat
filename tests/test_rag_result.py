@@ -289,17 +289,21 @@ def test_execution_stage_allowlist(setup, stage):
 
 
 @pytest.mark.parametrize(
-    ("code", "filters"),
+    ("code", "filters", "effective"),
     [
-        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "excludeTitles": ["다른 작품"]}),
-        ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}),
-        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode", "referenceTitles": ["작품"]}),
-        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 0}),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "excludeTitles": ["다른 작품"]}, {}),
+        ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}, {}),
+        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode", "referenceTitles": ["작품"]}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 0}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMax": 90}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv"}, {"minRuntimeMinutes": 30}),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv"}, {"maxRuntimeMinutes": 90}),
     ],
 )
-def test_condition_notice_contract(setup, code, filters):
+def test_condition_notice_contract(setup, code, filters, effective):
     app, calls, snap, response = setup
     response.update(condition_notice(code, filters=filters))
+    response["interpretation"]["effectiveConditions"] = effective
     result, cards = asyncio.run(resolve_result(app, snap))
     assert cards is None and result["executionVersions"]["messageCode"] == code, "AC-T1-NOTICE-CONTRACT"
     assert len(calls) == 1, "AC-T1-NOTICE-CONTRACT"
@@ -310,6 +314,8 @@ def test_condition_notice_contract(setup, code, filters):
     for mutation in [
         {"messageCode": wrong_code},
         {"messageCode": "M1"},
+        {"messageCode": "M3"},
+        {"messageCode": "M5"},
         {"shortage": True},
         {"recommendations": []},
         {"notice": "문구"},
@@ -341,6 +347,36 @@ def test_condition_notice_contract(setup, code, filters):
         assert exc.status == 502, "AC-T1-NOTICE-CONTRACT"
     else:
         pytest.fail("AC-T1-NOTICE-CONTRACT")
+
+
+@pytest.mark.parametrize("field", tuple(condition_notice()))
+def test_condition_notice_requires_every_response_field(setup, field):
+    app, _, snap, response = setup
+    response.update(condition_notice())
+    del response[field]
+
+    try:
+        asyncio.run(resolve_result(app, snap))
+    except DomainError as exc:
+        assert (exc.status, exc.code) == (502, "AI_UPSTREAM_ERROR"), "AC-T6-REQUIRED-NOTICE"
+    else:
+        pytest.fail("AC-T6-REQUIRED-NOTICE")
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_recommend_rejects_condition_notice_code(setup, count):
+    app, calls, snap, response = setup
+    items = [{"contentId": str(uuid4()), "reason": "추천 이유", "evidence": ["overview"]}] if count else []
+    response.update(rag_response(items))
+    response["messageCode"] = "EXCLUDE_TITLE_UNSUPPORTED"
+
+    try:
+        asyncio.run(resolve_result(app, snap))
+    except DomainError as exc:
+        assert (exc.status, exc.code) == (502, "AI_UPSTREAM_ERROR"), "AC-T7-RECOMMEND-CODE"
+    else:
+        pytest.fail("AC-T7-RECOMMEND-CODE")
+    assert len(calls) == 1
 
 
 def test_condition_notice_and_empty_result_text(setup):
