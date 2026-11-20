@@ -81,7 +81,7 @@ def test_conditions_persist_and_clear(flow):
     assert recommend(flow, conditions={"maxRuntimeMinutes": 30, "genreIds": GENRES[:1]}).status_code == 201
     assert recommend(flow, conditions={"genreIds": []}).status_code == 201
     assert calls[-1]["conditions"] == {"genreIds": GENRES}, "RAG-GENRE-SCREEN"
-    assert calls[-1]["previousInterpretation"]["effectiveConditions"] == result["effectiveConditions"]
+    assert calls[-1]["previousInterpretation"] is None, "AC-T4-NOTICE-RESTORE"
     assert recommend(flow, finalOverrides={"maxRuntimeMinutes": 20}).status_code == 201
     assert calls[-1]["finalOverrides"] == {"maxRuntimeMinutes": 20}
     assert "maxRuntimeMinutes" not in calls[-1]["conditions"]

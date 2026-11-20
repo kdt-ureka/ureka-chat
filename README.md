@@ -54,6 +54,15 @@ docker build -t ureka-chat:local .
 
 Ruff 기준은 110자 formatter와 E4/E7/E9/F/I입니다. 신규 함수의 타입 힌트를 작성하고 AST 회귀 검사로 누락을 확인합니다. 타입 검사와 coverage 도구/임계값은 현재 구성되어 있지 않습니다. 테스트 통과는 실제 인증 서비스·추천 서비스 연동이나 운영 성능 달성을 뜻하지 않습니다.
 
+미지원 조건 안내는 전용 PostgreSQL에서 다음 합성 응답 테스트로 확인할 수 있습니다.
+
+```sh
+docker compose run --build --rm test python -m pytest -q tests/test_rag_result.py -k condition_notice
+docker compose run --rm test python -m pytest -q tests/integration/test_chat_flow.py -k condition_notice
+```
+
+첫 명령은 recommend 응답 검증과 안내 문구를, 두 번째는 SSE·저장·후속 요청 복원을 확인합니다.
+
 ## 구현 범위
 
 - API-CHAT-004·005: 시스템/본인 커스텀 목록, 회원당 하나 생성, 유효 장르 최소 3개.

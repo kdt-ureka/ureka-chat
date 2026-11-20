@@ -167,12 +167,20 @@ class RagMetadata(StrictModel):
     ignoredConditions: list[IgnoredCondition]
 
 
+ConditionNoticeCode = Literal[
+    "REFERENCE_TITLE_UNSUPPORTED",
+    "EXCLUDE_TITLE_UNSUPPORTED",
+    "EPISODE_TARGET_UNSUPPORTED",
+    "TV_RUNTIME_UNSUPPORTED",
+]
+
+
 class RagResponse(StrictModel):
     contractVersion: Literal["recommend-rag-v1"]
-    responseType: Literal["RECOMMEND", "CLARIFY", "OUT_OF_SCOPE"]
+    responseType: Literal["RECOMMEND", "CLARIFY", "OUT_OF_SCOPE", "CONDITION_NOTICE"]
     recommendations: list[RagPick] | None = Field(max_length=3)
     notice: Nonblank | None
-    messageCode: Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | None
+    messageCode: Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | ConditionNoticeCode | None
     aiGenerated: bool
     shortage: bool
     suggestedGenres: Ids
@@ -182,7 +190,7 @@ class RagResponse(StrictModel):
     @model_validator(mode="after")
     def branch(self) -> Self:
         canonical_ids(self.suggestedGenres)
-        if self.metadata.ignoredConditions and not self.notice:
+        if self.responseType != "CONDITION_NOTICE" and self.metadata.ignoredConditions and not self.notice:
             raise ValueError("Ignored runtime requires a policy notice")
         kind, intent = self.responseType, self.interpretation.intent
         if kind == "RECOMMEND":
@@ -227,6 +235,37 @@ class RagResponse(StrictModel):
                     or not self.aiGenerated
                 ):
                     raise ValueError("Invalid clarification")
+            elif kind == "CONDITION_NOTICE":
+                if (
+                    intent not in {"recommend", "refine"}
+                    or self.notice is not None
+                    or self.aiGenerated
+                    or set(self.metadata.execution) != {"interpret"}
+                ):
+                    raise ValueError("Invalid condition notice")
+                filters = self.interpretation.filters
+                conditions = self.interpretation.effectiveConditions
+                candidates = (
+                    (filters.scopeNote == "episode", "EPISODE_TARGET_UNSUPPORTED"),
+                    (bool(filters.referenceTitles), "REFERENCE_TITLE_UNSUPPORTED"),
+                    (bool(filters.excludeTitles), "EXCLUDE_TITLE_UNSUPPORTED"),
+                    (
+                        filters.media == "tv"
+                        and any(
+                            value is not None
+                            for value in (
+                                filters.runtimeMin,
+                                filters.runtimeMax,
+                                conditions.minRuntimeMinutes,
+                                conditions.maxRuntimeMinutes,
+                            )
+                        ),
+                        "TV_RUNTIME_UNSUPPORTED",
+                    ),
+                )
+                expected_code = next((code for matched, code in candidates if matched), None)
+                if self.messageCode is None or self.messageCode != expected_code:
+                    raise ValueError("Condition notice code does not match interpretation")
             elif (
                 self.notice is not None
                 or self.aiGenerated
