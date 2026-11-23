@@ -193,3 +193,19 @@ chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/
 
 기존 15초 처리 기한과 오래된 추천 판정 기준은 유지합니다. 새 요청 발견까지의 대기와 선행 작업·정리 시간도 접수 후 기한을 소모하므로 큰 폴링값은 응답/타임아웃에 영향을 줍니다. 만료 데이터 정리 반영은 다음 정리 실행까지 지연될 수 있습니다. 기본값에서 빈 상태의 SQL은 단순 계산상 초당 약40개에서 약2.6개로 줄지만 실제 CPU·DB 부하·응답 지연·AWS 비용은 배포 환경에서 실측해야 합니다.
 chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/pull/50)에 반영되었습니다. 실행 단계는 interpret/embedding/search/generate/backfill만 허용하며 M5의 고정 안내는 “요청 조건에 가까운 작품이에요.”입니다. 해석 후 조건부 시청 제외의 검색 전 전달은 [docs#51](https://github.com/kdt-ureka/ureka-docs/issues/51)에서 정합니다.
+
+### 비회원 장르 추천 공유 상한과 긴급 중단
+
+- `GUEST_GENRE_DAILY_LIMIT`의 기본값은 200건입니다. 개인 한도와 동일한 KST 일자를 사용합니다. 상한 변경은 API를 롤링 재시작한 뒤 전 replica에서 설정이 일치하는지 확인합니다. 더 낮은 상한으로 바꿀 때 즉시 적용해야 하면 전환 중 유료 호출을 중단합니다.
+- 배포 전 `alembic upgrade head`를 실행합니다. 운영 DB 권한이 있는 CN 담당자는 아래 변경을 커밋해 공유 중단 상태를 전환합니다. `false`로 복구할 수 있습니다.
+
+```sql
+UPDATE chat.paid_call_control SET paused = true WHERE singleton;
+```
+
+- 신규 유료 호출 직전에 중단 상태를 읽습니다. 이미 시작된 공급자 작업은 기존 기한 안에서 완료합니다. 공유 상태 조회 장애는 신규 호출을 거부합니다.
+- 인증된 `/internal/v1/metrics`의 `chat_guest_genre_daily_used`, `chat_guest_genre_daily_limit`, `chat_paid_call_rejections_total`은 replica 간 공유 값입니다. 스크레이프에서 합산하지 않습니다. DB 장애로 카운터 기록도 실패하면 사유를 로그에 남깁니다.
+
+```sh
+docker compose run --build --rm test python -m pytest tests/integration/test_guest_genre_budget.py -q
+```

@@ -8,7 +8,10 @@ def test_migration_provides_business_tables_and_operational_metrics():
     url = os.environ["TEST_DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:")
     with psycopg.connect(url) as connection:
         tables = connection.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'chat'").fetchall()
-    assert len(tables) == 15, "AC-T02-PROTECTED"
+    assert len(tables) == 18, "AC-T02-PROTECTED"
+    assert {"guest_genre_budget", "paid_call_control", "paid_call_rejections"} <= {
+        name for (name,) in tables
+    }, "AC-T02-PROTECTED"
 
 
 def test_database_rejects_duplicate_custom_persona():

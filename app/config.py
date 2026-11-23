@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     ai_persona_model: str = "gemini-3.1-flash-lite"
     ai_max_attempts: int = Field(default=3, ge=1, le=4)
 
+    guest_genre_daily_limit: int = Field(default=200, ge=1, le=2147483647)
+
     service_name: str = "ureka-chat"
     chat_worker_poll_interval_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
     chat_worker_maintenance_interval_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)

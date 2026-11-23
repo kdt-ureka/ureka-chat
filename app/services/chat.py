@@ -12,6 +12,7 @@ from app.repositories.database import database
 from app.schemas.chat import ChatInput
 from app.services.context import snapshot
 from app.services.idempotency import begin_key
+from app.services.paid_calls import ensure_paid_calls_allowed
 from app.services.personas import owned_persona
 from app.services.stored_results import stored_recommendation
 from app.services.usage import KST, charge
@@ -38,6 +39,7 @@ async def accept_chat(
         )
         if existing:
             return existing["response_snapshot"], True
+        await ensure_paid_calls_allowed(conn)
         if app is not None:
             await validate_conditions(app, body)
         conversation = await conn.scalar(

@@ -17,6 +17,7 @@ from app.repositories.database import database
 from app.repositories.preferences import active_ott_ids
 from app.schemas.personas import PreferenceEdit, Preferences
 from app.services.idempotency import begin_key, finish_key
+from app.services.paid_calls import ensure_paid_calls_allowed
 from app.types import JsonObject
 
 
@@ -106,6 +107,7 @@ async def _create_persona(
         )
         if exists:
             raise DomainError(409, "PERSONA_CUSTOM_EXISTS", "이미 커스텀 페르소나가 있습니다")
+        await ensure_paid_calls_allowed(conn)
         profile = await generate(
             app,
             "persona",
