@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -8,6 +9,7 @@ import psycopg
 import pytest
 
 from app.adapters.auth import actor_from_token
+from app.api import chat_routes
 from app.main import app
 from app.schemas.chat import ChatInput
 from app.services import usage
@@ -203,3 +205,76 @@ def test_guest_budget_metrics(budget):
     assert response.status_code == 200 and "chat_guest_genre_daily_used 1\n" in response.text, marker
     assert "chat_guest_genre_daily_limit 200\n" in response.text, marker
     assert 'chat_paid_call_rejections_total{reason="guest_limit"} 1\n' in response.text, marker
+
+
+@pytest.mark.parametrize(
+    ("code", "control_sql"),
+    [
+        ("CHAT_PAID_CALLS_PAUSED", "UPDATE chat.paid_call_control SET paused=true"),
+        ("CHAT_PAID_CALL_STORE_UNAVAILABLE", "DELETE FROM chat.paid_call_control"),
+    ],
+)
+def test_paid_call_error_matches_sse_and_status(api, monkeypatch, code, control_sql):
+    client, member, _, url = api
+    persona = create_custom(api)
+    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    original_state = chat_routes.request_state
+    original_transport = app.state.provider_transport
+    paid_calls = []
+    processed = False
+    marker = "AC-T6-SSE-STATUS-ERROR"
+
+    def transport(request):
+        if request.url.path == "/internal/v1/recommendations":
+            paid_calls.append(request)
+        return original_transport.handle_request(request)
+
+    async def state_after_worker(actor, identity):
+        nonlocal processed
+        if not processed:
+            processed = True
+            with psycopg.connect(url) as conn:
+                conn.execute(control_sql)
+            assert await run_once(app), marker
+        return await original_state(actor, identity)
+
+    monkeypatch.setattr(chat_routes, "request_state", state_after_worker)
+    app.state.provider_transport = httpx.MockTransport(transport)
+
+    def send():
+        return client.post(
+            path,
+            headers={**member, "Idempotency-Key": str(uuid4())},
+            json={"text": "영화 추천해 줘"},
+        )
+
+    try:
+        response = send()
+        assert response.status_code == 200, marker
+        events = {}
+        for block in response.text.strip().split("\n\n"):
+            lines = block.splitlines()
+            name = next((line[7:] for line in lines if line.startswith("event: ")), None)
+            if name:
+                events[name] = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
+        assert set(events) == {"accepted", "error"}, marker
+        identity = events["accepted"]["chatRequestId"]
+        error_event = events["error"]
+        recovered = client.get(f"/api/chat/v1/chat-requests/{identity}", headers=member)
+        state = recovered.json()["data"]["chatRequest"]
+        assert recovered.status_code == 200 and state["status"] == "FAILED", marker
+        assert error_event == {"chatRequestId": identity, **state["error"], "quotaCharged": True}, marker
+        assert state["error"]["code"] == code and state["quotaCharged"] is True, marker
+
+        rejected = send()
+        assert rejected.status_code == 503 and rejected.json()["error"]["code"] == code, marker
+        assert "quotaCharged" not in rejected.json() and not paid_calls, marker
+        quota = client.get("/api/chat/v1/message-quota", headers=member).json()["data"]["chatQuota"]
+        assert quota["used"] == 1, marker
+    finally:
+        app.state.provider_transport = original_transport
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "INSERT INTO chat.paid_call_control VALUES (true,false) "
+                "ON CONFLICT (singleton) DO UPDATE SET paused=false"
+            )
