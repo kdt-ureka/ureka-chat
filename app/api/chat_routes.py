@@ -158,7 +158,10 @@ async def chat(
                 )
                 return
             if status["status"] == "FAILED":
-                yield event("error", {"chatRequestId": identity, **status["error"], "quotaCharged": True})
+                yield event(
+                    "error",
+                    {"chatRequestId": identity, **status["error"], "quotaCharged": status["quotaCharged"]},
+                )
                 return
             if time.monotonic() - ping_at >= 15:
                 yield ": ping\n\n"

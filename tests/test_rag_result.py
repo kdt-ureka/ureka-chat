@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -15,6 +16,7 @@ from tests.rag_fixtures import condition_notice, rag_response
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setattr("app.services.rag_result.check_paid_call_start", AsyncMock())
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "synthetic-token")
     monkeypatch.setenv("RECOMMEND_COMPLETION_RESERVE_SECONDS", "2")
     get_settings.cache_clear()

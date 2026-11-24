@@ -16,6 +16,7 @@ from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.services.cleanup import cleanup_subject
 from app.services.idempotency import finish_key
+from app.services.paid_calls import record_rejection
 from app.services.results import resolve_result, save_result
 from app.tracing import current_chat_request_id, current_request_id
 from app.types import WorkerJob
@@ -180,6 +181,7 @@ async def run_once(app: FastAPI) -> bool:
     except TimeoutError:
         await finish_failure(job, "AI_TIMEOUT", "답변 생성 시간이 초과되었습니다")
     except DomainError as exc:
+        await record_rejection(exc.code)
         await finish_failure(job, exc.code, exc.message)
     except Exception:
         await finish_failure(job, "INTERNAL_ERROR", "일시적인 오류가 발생했습니다")

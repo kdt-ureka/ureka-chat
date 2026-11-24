@@ -16,6 +16,7 @@ from app.errors import DomainError
 from app.repositories.database import database
 from app.schemas.rag import RagInterpretation, RagResponse
 from app.schemas.responses import Card
+from app.services.paid_calls import check_paid_call_start
 from app.services.usage import KST
 from app.types import InputSnapshot, JsonObject
 
@@ -98,6 +99,7 @@ async def resolve_rag_result(
     }
     try:
         async with asyncio.timeout(remaining(recommend_deadline)):
+            await check_paid_call_start()
             raw = await call_provider(
                 app,
                 "recommend",

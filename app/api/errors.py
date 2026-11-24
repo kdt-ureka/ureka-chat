@@ -9,10 +9,12 @@ from starlette.exceptions import HTTPException
 
 from app.errors import DomainError
 from app.ids import new_id
+from app.services.paid_calls import record_rejection
 from app.tracing import current_request_id
 
 
 async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
+    await record_rejection(exc.code)
     return error_response(request, exc)
 
 
