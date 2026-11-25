@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.adapters.auth import Actor
+from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions, validate_preferences
 from app.errors import DomainError
 from app.ids import new_id
@@ -23,6 +23,7 @@ from app.types import JsonObject
 
 
 async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | None) -> JsonObject:
+    require_recommendation_member(actor)
     started = datetime.now(timezone.utc)
     async with database() as conn:
         await ensure_actor(conn, actor)
@@ -48,6 +49,9 @@ async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | Non
         await ensure_paid_calls_allowed(conn)
         await validate_preferences(app, body)
         await validate_conditions(app, body)
+        final_genres = body.finalOverrides.genreIds
+        if final_genres is not None and len(final_genres) < 3:
+            raise DomainError(400, "COMMON_INVALID_INPUT", "장르를 3개 이상 선택해 주세요")
         snap = await snapshot(
             conn,
             actor,

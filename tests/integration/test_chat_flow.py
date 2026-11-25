@@ -703,3 +703,30 @@ def test_condition_notice_followup_restores_context(flow):
     assert calls[-1]["query"] == query and calls[-1]["excludedContentIds"] == [CONTENT], (
         "AC-T4-NOTICE-RESTORE"
     )
+
+
+@pytest.mark.parametrize("genre_count", [0, 2])
+def test_final_genre_override_rejected_before_charge(flow, genre_count):
+    client, headers, _, _, _, calls = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES, "finalOverrides": {"genreIds": GENRES[:genre_count]}},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 400, "AC-FINAL-GENRE-MINIMUM"
+    assert response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+    assert not calls
+    quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
+    assert quota["genreRecommendationQuota"]["used"] == 0
+
+
+def test_missing_final_genre_override_preserves_selection(flow):
+    client, headers, _, _, _, calls = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES, "finalOverrides": {"excludeWatched": False}},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201
+    assert calls[-1]["conditions"]["genreIds"] == GENRES
+    assert "genreIds" not in calls[-1]["finalOverrides"]
