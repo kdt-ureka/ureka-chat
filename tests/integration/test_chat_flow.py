@@ -763,3 +763,30 @@ def test_unapplied_notice_preserves_state_and_requires_flag(flow, monkeypatch):
     assert calls[-1]["previousInterpretation"] == valid["interpretation"]
     assert "previousConditionNoticeCode" not in calls[-1]
     assert "구체적으로 알려 주세요" in state["assistantMessage"]["text"]
+
+
+@pytest.mark.parametrize("genre_count", [0, 2])
+def test_final_genre_override_rejected_before_charge(flow, genre_count):
+    client, headers, _, _, _, calls = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES, "finalOverrides": {"genreIds": GENRES[:genre_count]}},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 400, "AC-FINAL-GENRE-MINIMUM"
+    assert response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+    assert not calls
+    quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
+    assert quota["genreRecommendationQuota"]["used"] == 0
+
+
+def test_missing_final_genre_override_preserves_selection(flow):
+    client, headers, _, _, _, calls = flow
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES, "finalOverrides": {"excludeWatched": False}},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201
+    assert calls[-1]["conditions"]["genreIds"] == GENRES
+    assert "genreIds" not in calls[-1]["finalOverrides"]

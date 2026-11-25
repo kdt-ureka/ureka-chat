@@ -20,7 +20,9 @@ from tests.rag_fixtures import rag_response
 
 
 @pytest.fixture
-def budget(flow):  # noqa: F811
+def budget(flow, monkeypatch):  # noqa: F811
+    # Exercise historical quota accounting independently of recommendation access policy.
+    monkeypatch.setattr("app.services.recommendations.require_recommendation_member", lambda actor: None)
     with psycopg.connect(flow[3]) as conn:
         conn.execute("TRUNCATE chat.guest_genre_budget, chat.paid_call_rejections")
         conn.execute("UPDATE chat.paid_call_control SET paused=false")
@@ -145,7 +147,7 @@ def test_shared_stop_at_paid_boundaries(api):
         state = status.json()["data"]["chatRequest"]
         assert state["status"] == "FAILED" and state["quotaCharged"], marker
         assert state["error"]["code"] == "CHAT_PAID_CALLS_PAUSED", marker
-        blocked = submit(client, guest_headers(token))
+        blocked = submit(client, member)
         assert blocked.json()["error"]["code"] == "CHAT_PAID_CALLS_PAUSED", marker
         other = {"Authorization": "Bearer " + token(sub=str(uuid4()), actor_id=str(uuid4()))}
         new_persona = client.post(
@@ -171,15 +173,14 @@ def test_shared_stop_at_paid_boundaries(api):
 
     app.state.provider_transport = httpx.MockTransport(transport)
     try:
-        guest = guest_headers(token)
         key = str(uuid4())
-        assert submit(client, guest, key).status_code == 201, marker
-        assert submit(client, guest, key).status_code == 201, marker
-        assert submit(client, guest).json()["error"]["code"] == "CHAT_PAID_CALLS_PAUSED", marker
+        assert submit(client, member, key).status_code == 201, marker
+        assert submit(client, member, key).status_code == 201, marker
+        assert submit(client, member).json()["error"]["code"] == "CHAT_PAID_CALLS_PAUSED", marker
         assert len(paid_calls) == 1, marker
         with psycopg.connect(url) as conn:
             conn.execute("DELETE FROM chat.paid_call_control")
-        assert submit(client, guest).json()["error"]["code"] == "CHAT_PAID_CALL_STORE_UNAVAILABLE", marker
+        assert submit(client, member).json()["error"]["code"] == "CHAT_PAID_CALL_STORE_UNAVAILABLE", marker
         assert len(paid_calls) == 1, marker
     finally:
         app.state.provider_transport = original
