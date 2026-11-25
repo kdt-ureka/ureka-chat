@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.adapters.auth import Actor
+from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions, validate_preferences
 from app.errors import DomainError
 from app.ids import new_id
@@ -23,6 +23,7 @@ from app.types import JsonObject
 
 
 async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | None) -> JsonObject:
+    require_recommendation_member(actor)
     started = datetime.now(timezone.utc)
     async with database() as conn:
         await ensure_actor(conn, actor)

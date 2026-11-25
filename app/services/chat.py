@@ -3,7 +3,7 @@ import json
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.adapters.auth import Actor, require_member
+from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions
 from app.errors import DomainError, not_found
 from app.ids import new_id
@@ -22,7 +22,7 @@ from app.types import JsonObject
 async def accept_chat(
     actor: Actor, persona_id: str, body: ChatInput, key: str | None, *, app: FastAPI = None
 ) -> tuple[JsonObject, bool]:
-    require_member(actor)
+    require_recommendation_member(actor)
     async with database() as conn:
         await ensure_actor(conn, actor)
         persona = await owned_persona(conn, actor, persona_id)

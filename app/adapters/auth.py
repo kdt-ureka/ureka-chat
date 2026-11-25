@@ -30,6 +30,11 @@ def require_member(actor: Actor) -> None:
         raise DomainError(403, "AUTH_FORBIDDEN", "회원 로그인이 필요합니다")
 
 
+def require_recommendation_member(actor: Actor) -> None:
+    if actor.kind == "GUEST":
+        raise DomainError(403, "CHAT_LOGIN_REQUIRED", "추천을 이용하려면 로그인해 주세요.")
+
+
 bearer_scheme = HTTPBearer(scheme_name="UserBearer", bearerFormat="JWT", auto_error=False)
 
 
