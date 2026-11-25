@@ -175,12 +175,18 @@ ConditionNoticeCode = Literal[
 ]
 
 
+ChangeNoticeCode = Literal["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"]
+CHANGE_NOTICE_CODES = ("CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED")
+
+
 class RagResponse(StrictModel):
     contractVersion: Literal["recommend-rag-v1"]
     responseType: Literal["RECOMMEND", "CLARIFY", "OUT_OF_SCOPE", "CONDITION_NOTICE"]
     recommendations: list[RagPick] | None = Field(max_length=3)
     notice: Nonblank | None
-    messageCode: Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | ConditionNoticeCode | None
+    messageCode: (
+        Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | ConditionNoticeCode | ChangeNoticeCode | None
+    )
     aiGenerated: bool
     shortage: bool
     suggestedGenres: Ids
@@ -243,6 +249,10 @@ class RagResponse(StrictModel):
                     or set(self.metadata.execution) != {"interpret"}
                 ):
                     raise ValueError("Invalid condition notice")
+                if self.messageCode in CHANGE_NOTICE_CODES:
+                    if self.metadata.ignoredConditions:
+                        raise ValueError("Unapplied conditions must not carry ignored conditions")
+                    return self
                 filters = self.interpretation.filters
                 conditions = self.interpretation.effectiveConditions
                 candidates = (

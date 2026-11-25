@@ -232,10 +232,14 @@ def test_unconfirmed_watched_is_not_prematurely_excluded(setup, watched_db, over
 
 
 @pytest.mark.parametrize("count", [1000, 1001])
-def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count):
+@pytest.mark.parametrize("split", [False, True])
+def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count, split, monkeypatch):
     from app.adapters.auth import Actor
 
     app, calls, snap, _ = setup
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", split)
     _, watched = watched_db
     watched.extend(str(uuid4()) for _ in range(count - 1))
     snap["providerInput"]["excludedContentIds"] = [str(uuid4())]
@@ -243,7 +247,10 @@ def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count):
     actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
     if count == 1000:
         asyncio.run(resolve_result(app, snap, actor=actor))
-        assert len(json.loads(calls[0].content)["excludedContentIds"]) == 1000, "RAG-EXCLUSION-CAP"
+        body = json.loads(calls[0].content)
+        assert len(set(body["excludedContentIds"]) | set(body.get("watchedContentIds", []))) == 1000, (
+            "RAG-EXCLUSION-CAP"
+        )
     else:
         try:
             asyncio.run(resolve_result(app, snap, actor=actor))
@@ -403,3 +410,65 @@ def test_condition_notice_and_empty_result_text(setup):
         "조건에 맞는 작품을 찾지 못했어요. 인물 이름이나 다른 조건을 바꿔 다시 요청해 보세요. " + policy
     ), "AC-T2-NOTICE-TEXT"
     assert cards == [], "AC-T2-NOTICE-TEXT"
+
+
+@pytest.mark.parametrize(
+    ("genre", "screen", "override", "expected"),
+    [
+        (False, False, None, True),
+        (False, True, False, False),
+        (True, True, None, True),
+        (True, False, None, False),
+    ],
+)
+def test_watched_ids_are_conditional_and_separate(
+    setup, watched_db, monkeypatch, genre, screen, override, expected
+):
+    from app.adapters.auth import Actor
+    from app.config import get_settings
+
+    app, calls, snap, _ = setup
+    queries, watched = watched_db
+    watched.append(str(uuid4()))
+    fixed = str(uuid4())
+    snap["providerInput"]["excludedContentIds"] = [fixed]
+    snap["screenConditions"] = {"excludeWatched": screen}
+    if override is not None:
+        snap["finalOverrides"] = {"excludeWatched": override}
+    if genre:
+        snap["requestKind"] = "GENRE"
+    monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", True)
+    asyncio.run(resolve_result(app, snap, actor=Actor(str(uuid4()), "MEMBER", str(uuid4()), None)))
+    body = json.loads(calls[0].content)
+    assert body["excludedContentIds"] == [fixed]
+    assert ("watchedContentIds" in body) == expected
+    assert bool(queries) == expected
+    if expected:
+        assert body["watchedContentIds"] == watched
+
+
+@pytest.mark.parametrize(("error", "status"), [(OSError, 503), (TimeoutError, 504)])
+def test_split_watched_lookup_failure_never_calls_recommend(setup, monkeypatch, error, status):
+    from app.adapters.auth import Actor
+    from app.config import get_settings
+
+    app, calls, snap, _ = setup
+
+    async def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("app.services.rag_result.watched_content_ids", fail)
+    monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", True)
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap, actor=Actor(str(uuid4()), "MEMBER", str(uuid4()), None)))
+    assert exc.value.status == status
+    assert not calls
+
+
+def test_unapplied_notice_cannot_replace_the_sent_interpretation(setup):
+    app, _, snap, response = setup
+    snap["previousInterpretation"] = condition_notice()["interpretation"]
+    response.update(condition_notice("CONDITION_LIMIT_EXCEEDED", filters={"excludeTitles": ["다른 작품"]}))
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap))
+    assert exc.value.status == 502

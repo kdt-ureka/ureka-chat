@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.adapters.ai import remaining
 from app.adapters.auth import Actor
@@ -14,7 +15,7 @@ from app.adapters.providers import call_provider
 from app.config import get_settings
 from app.errors import DomainError
 from app.repositories.database import database
-from app.schemas.rag import RagInterpretation, RagResponse
+from app.schemas.rag import CHANGE_NOTICE_CODES, RagInterpretation, RagResponse
 from app.schemas.responses import Card
 from app.services.paid_calls import check_paid_call_start
 from app.services.usage import KST
@@ -26,9 +27,11 @@ M3 = "콘텐츠 추천을 찾아 드리는 일만 할 수 있어요. 어떤 기�
 TITLE_UNAVAILABLE = "제목으로 작품을 찾는 기능은 아직 준비 중이에요. 원하는 분위기나 조건을 알려주세요."
 
 CONDITION_NOTICE_TEXT = {
-    "REFERENCE_TITLE_UNSUPPORTED": "지금은 특정 작품과 비슷한 작품을 찾기 어려워요. 대신 원하는 장르나 분위기를 알려 주세요.",
+    "REFERENCE_TITLE_UNSUPPORTED": "지금은 특정 작품과 비슷한 작품을 찾기 어려워요. 비슷한 작품을 찾는 조건을 빼고, 원하는 장르나 분위기를 알려 주세요.",
     "EXCLUDE_TITLE_UNSUPPORTED": "지금은 작품 제목으로 제외할 수 없어요. 제목으로 제외하는 조건을 빼고 다시 요청해 주세요.",
-    "EPISODE_TARGET_UNSUPPORTED": "지금은 특정 회차를 골라 추천할 수 없어요. 시리즈나 예능 프로그램 단위로 다시 요청해 주세요.",
+    "EPISODE_TARGET_UNSUPPORTED": "지금은 특정 회차를 골라 추천할 수 없어요. 회차 조건을 빼고 시리즈나 예능 프로그램 단위로 다시 요청해 주세요.",
+    "CONDITION_LIMIT_EXCEEDED": "조건이 너무 많거나 길어서 이번 요청을 적용하지 못했어요. 조건을 줄이거나 짧게 적어 다시 요청해 주세요.",
+    "CONDITION_TARGET_UNSPECIFIED": "줄이거나 빼려는 조건을 구체적으로 알려 주세요.",
     "TV_RUNTIME_UNSUPPORTED": "TV는 러닝타임을 확인할 수 없어요. 시간 조건을 빼고 다시 요청해 주세요.",
 }
 TV_RUNTIME_NOTICE = "드라마·예능은 러닝타임 조건을 적용하지 못했어요."
@@ -73,7 +76,16 @@ async def resolve_rag_result(
         conditions["genreIds"] = context["preferences"]["genreIds"]
     excluded = set(context["excludedContentIds"])
     confirmed_watched = None
-    if snapshot.get("finalOverrides", {}).get("excludeWatched") is True:
+    settings = get_settings()
+    overrides = snapshot.get("finalOverrides", {})
+    final_watch = overrides.get("excludeWatched", conditions.get("excludeWatched"))
+    split_watched = settings.recommend_watched_content_ids_enabled
+    lookup = (
+        (final_watch is True if genre else overrides.get("excludeWatched") is not False)
+        if split_watched
+        else overrides.get("excludeWatched") is True
+    )
+    if lookup:
         if actor is None:
             raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다")
         try:
@@ -81,8 +93,13 @@ async def resolve_rag_result(
                 confirmed_watched = await watched_content_ids(actor, limit=1001)
         except TimeoutError:
             raise DomainError(504, "AI_TIMEOUT", "") from None
-        excluded.update(confirmed_watched)
-    if len(excluded) > 1000:
+        except (SQLAlchemyError, OSError):
+            raise DomainError(
+                503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다"
+            ) from None
+        if not split_watched:
+            excluded.update(confirmed_watched)
+    if len(excluded | (confirmed_watched or set())) > 1000:
         raise DomainError(400, "COMMON_INVALID_INPUT", "제외 작품은 최대 1000개까지 전달할 수 있습니다")
     body = {
         "contractVersion": "recommend-rag-v1",
@@ -97,6 +114,17 @@ async def resolve_rag_result(
         "excludedContentIds": sorted(excluded),
         "targetCount": 3,
     }
+    if split_watched and confirmed_watched is not None:
+        body["watchedContentIds"] = sorted(confirmed_watched)
+    if previous is not None:
+        if settings.recommend_previous_change_not_applied_enabled and snapshot.get(
+            "previousChangeNotApplied"
+        ):
+            body["previousChangeNotApplied"] = True
+        elif settings.recommend_previous_condition_notice_enabled and snapshot.get(
+            "previousConditionNoticeCode"
+        ):
+            body["previousConditionNoticeCode"] = snapshot["previousConditionNoticeCode"]
     try:
         async with asyncio.timeout(remaining(recommend_deadline)):
             await check_paid_call_start()
@@ -118,8 +146,22 @@ async def resolve_rag_result(
     if genre and response.responseType == "CONDITION_NOTICE":
         raise bad_response()
     state = response.interpretation.model_dump(exclude_unset=True)
+    if response.messageCode in CHANGE_NOTICE_CODES and (
+        previous is None
+        or state != previous
+        or (
+            response.messageCode == "CONDITION_TARGET_UNSPECIFIED"
+            and body.get("previousChangeNotApplied") is not True
+        )
+    ):
+        raise bad_response()
     effective = state["effectiveConditions"]
-    if response.responseType == "RECOMMEND" and effective.get("excludeWatched") and actor is not None:
+    if (
+        response.responseType == "RECOMMEND"
+        and effective.get("excludeWatched")
+        and actor is not None
+        and (not split_watched or lookup)
+    ):
         excluded.update(
             confirmed_watched if confirmed_watched is not None else await watched_content_ids(actor)
         )

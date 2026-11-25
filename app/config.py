@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     jwt_issuer: str = "ureka-auth"
     internal_service_token: str = Field(default="", validation_alias="INTERNAL_SERVICE_TOKEN")
     recommend_completion_reserve_seconds: float | None = Field(default=None, gt=0, lt=15, allow_inf_nan=False)
+    recommend_watched_content_ids_enabled: bool = False
+    recommend_previous_condition_notice_enabled: bool = False
+    recommend_previous_change_not_applied_enabled: bool = False
     recommend_base_url: str = "http://recommend:8080"
     content_base_url: str = "http://content:8080"
 

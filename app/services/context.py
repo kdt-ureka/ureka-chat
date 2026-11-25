@@ -51,23 +51,49 @@ async def snapshot(
                 )
             ).scalars()
         ]
-    previous_interpretation = await conn.scalar(
-        text(
-            "SELECT interpretation FROM ("
-            "SELECT m.payload->'executionVersions'->'interpretation' AS interpretation,r.completed_at,"
-            "r.chat_request_id AS identity FROM chat.chat_requests r JOIN chat.messages m "
-            "ON m.message_id=r.assistant_message_id "
-            "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
-            "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
-            "AND m.payload->'executionVersions'->>'responseType' IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE') "
-            "UNION ALL SELECT execution_versions->'interpretation',completed_at,run_id "
-            "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
-            "AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY') "
-            "AND CAST(:conversation AS uuid) IS NULL) q "
-            "WHERE interpretation IS NOT NULL ORDER BY completed_at DESC,identity DESC LIMIT 1"
-        ),
-        {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+    history = (
+        (
+            await conn.execute(
+                text(
+                    "WITH history AS ("
+                    "SELECT m.payload->'executionVersions' AS versions, r.completed_at, "
+                    "r.chat_request_id AS identity FROM chat.chat_requests r JOIN chat.messages m "
+                    "ON m.message_id=r.assistant_message_id "
+                    "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
+                    "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
+                    "UNION ALL SELECT execution_versions,completed_at,run_id "
+                    "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
+                    "AND status='COMPLETED' AND CAST(:conversation AS uuid) IS NULL), "
+                    "latest AS (SELECT * FROM history ORDER BY completed_at DESC,identity DESC LIMIT 1), "
+                    "restored AS (SELECT * FROM history WHERE versions->'interpretation' IS NOT NULL "
+                    "AND versions->>'responseType' IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE') "
+                    "AND COALESCE(versions->>'messageCode','') NOT IN "
+                    "('CONDITION_LIMIT_EXCEEDED','CONDITION_TARGET_UNSPECIFIED') "
+                    "ORDER BY completed_at DESC,identity DESC LIMIT 1) "
+                    "SELECT restored.versions->'interpretation' AS interpretation, "
+                    "latest.versions->>'messageCode' AS latest_code, "
+                    "latest.versions->>'responseType' AS latest_type, latest.identity=restored.identity AS same_row "
+                    "FROM latest LEFT JOIN restored ON true"
+                ),
+                {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+            )
+        )
+        .mappings()
+        .first()
     )
+    continuity: JsonObject = {}
+    if history and conversation is not None and history["latest_type"] == "CONDITION_NOTICE":
+        code = history["latest_code"]
+        if code in {"CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"}:
+            if (history["interpretation"] or {}).get("intent") in {"recommend", "refine"}:
+                continuity["previousChangeNotApplied"] = True
+        elif history["same_row"] and code in {
+            "REFERENCE_TITLE_UNSUPPORTED",
+            "EXCLUDE_TITLE_UNSUPPORTED",
+            "EPISODE_TARGET_UNSUPPORTED",
+            "TV_RUNTIME_UNSUPPORTED",
+        }:
+            continuity["previousConditionNoticeCode"] = code
     saved_preferences = persona["definition"].get("preferences", {})
     preferences = {
         key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
@@ -81,7 +107,8 @@ async def snapshot(
         "contextMessageIds": refs,
         "screenConditions": conditions,
         "finalOverrides": deepcopy(body.get("finalOverrides", {})),
-        "previousInterpretation": previous_interpretation,
+        "previousInterpretation": history["interpretation"] if history else None,
+        **continuity,
         "providerInput": {
             "requestId": request_id(),
             "personaType": persona["kind"].lower(),

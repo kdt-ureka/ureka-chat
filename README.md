@@ -221,3 +221,15 @@ The original request deadline also covers queue delay and publish retries.
 Use the [transition and rollback procedure](https://github.com/kdt-ureka/ureka-docs/pull/117)
 before switching either process. The authenticated metrics endpoint reports queue
 wait, redeliveries, publish failures, and unpublished outbox count and age.
+
+### Recommend contract rollout
+
+The new request fields are disabled by default. Enable
+`RECOMMEND_WATCHED_CONTENT_IDS_ENABLED`,
+`RECOMMEND_PREVIOUS_CONDITION_NOTICE_ENABLED`, and
+`RECOMMEND_PREVIOUS_CHANGE_NOT_APPLIED_ENABLED` only after all target recommend
+instances support the corresponding fields. Deploy chat support for the two
+new response codes before enabling recommend's first limit notice.
+When rolling back while protected conversations remain, disable first limit
+notice generation on recommend and keep the compatible request and response
+handlers active.
