@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Ureka 채팅 서비스 (FastAPI)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "boto3>=1.40,<2",
   "fastapi>=0.115,<1",
   "uvicorn[standard]>=0.32,<1",
   "pydantic>=2.9,<3",

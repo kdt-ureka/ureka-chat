@@ -1,4 +1,6 @@
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
@@ -15,10 +17,29 @@ from .api.health import router as health_router
 from .api.routes import internal, router
 from .config import Settings, get_settings
 from .observability import install_observability
+from .sqs import Queue, publish_forever
 from .worker import run_once
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-app = FastAPI(title="Ureka Chat", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if get_settings().chat_worker_mode == "db":
+        yield
+        return
+    queue = Queue()
+    await queue.check()
+    publisher = asyncio.create_task(publish_forever(queue))
+    try:
+        yield
+    finally:
+        publisher.cancel()
+        with suppress(asyncio.CancelledError):
+            await publisher
+
+
+app = FastAPI(title="Ureka Chat", version="0.1.0", lifespan=lifespan)
 register_errors(app)
 app.include_router(health_router)
 app.include_router(router)

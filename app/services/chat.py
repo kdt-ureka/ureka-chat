@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.adapters.auth import Actor, require_member
 from app.adapters.providers import effective_ott_ids, validate_conditions
+from app.config import get_settings
 from app.errors import DomainError, not_found
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
@@ -90,6 +91,10 @@ async def accept_chat(
                 "date": usage_date,
             },
         )
+        if get_settings().chat_worker_mode == "sqs":
+            await conn.execute(
+                text("INSERT INTO chat.chat_outbox(chat_request_id) VALUES (:id)"), {"id": request}
+            )
     return {"chatRequestId": request, "conversationId": str(conversation), "userMessageId": message}, False
 
 

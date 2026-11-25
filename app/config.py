@@ -1,6 +1,7 @@
 import logging
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,8 @@ class Settings(BaseSettings):
     guest_genre_daily_limit: int = Field(default=200, ge=1, le=2147483647)
 
     service_name: str = "ureka-chat"
+    chat_worker_mode: Literal["db", "sqs"] = "db"
+    chat_sqs_queue_url: str = ""
     chat_worker_poll_interval_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
     chat_worker_maintenance_interval_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     database_url: str = ""
