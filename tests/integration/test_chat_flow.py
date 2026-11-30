@@ -781,9 +781,12 @@ def test_all_notice_codes_persist_without_cards(flow, notice_flag, code, filters
     assert calls[-1]["excludedContentIds"] == [CONTENT], signature
 
 
-@pytest.mark.parametrize("later_response", [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND", "LEGACY_NOTICE"])
+@pytest.mark.parametrize(
+    "later_response",
+    [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND", "LEGACY_NOTICE", "CODELESS", "FAILED", "GENRE"],
+)
 def test_notice_context_requires_same_completed_row(flow, notice_flag, later_response):
-    _, _, _, url, result, calls = flow
+    client, headers, _, url, result, calls = flow
     persona = create_custom(flow)
     notice = condition_notice()
     result["contractResponse"] = notice
@@ -798,22 +801,40 @@ def test_notice_context_requires_same_completed_row(flow, notice_flag, later_res
                 "UPDATE chat.messages SET payload=payload #- '{executionVersions,interpretation}' "
                 "WHERE payload->'executionVersions'->>'messageCode'='REFERENCE_TITLE_UNSUPPORTED'"
             )
-    elif later_response is not None:
+    elif later_response == "CODELESS":
+        with psycopg.connect(url) as conn:
+            conn.execute("UPDATE chat.messages SET payload=payload #- '{executionVersions,messageCode}'")
+    elif later_response == "FAILED":
+        result["contractResponse"] = {}
+        _, failed = send_chat(flow, persona, "실패하는 요청")
+        assert failed["status"] == "FAILED", "CHAT-NOTICE-SAME-COMPLETED-ROW"
+    elif later_response not in {None, "GENRE"}:
         result["contractResponse"] = rag_response(kind=later_response)
         send_chat(flow, persona, "다른 질문")
     result["contractResponse"] = rag_response()
-    send_chat(flow, persona, "그 조건은 빼줘")
     signature = "CHAT-NOTICE-SAME-COMPLETED-ROW"
-    if later_response is None:
+    if later_response == "GENRE":
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": persona, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 201 and calls[-1]["requestKind"] == "GENRE", signature
+        assert calls[-1]["previousInterpretation"] is None, signature
+        assert not {"previousConditionNoticeCode", "previousChangeNotApplied"} & calls[-1].keys(), signature
+        return
+    send_chat(flow, persona, "그 조건은 빼줘")
+    if later_response in {None, "FAILED"}:
         assert calls[-1]["previousConditionNoticeCode"] == notice["messageCode"], signature
     else:
         assert "previousConditionNoticeCode" not in calls[-1], signature
-    if later_response in {None, "OUT_OF_SCOPE", "LEGACY_NOTICE"}:
+    if later_response in {None, "OUT_OF_SCOPE", "LEGACY_NOTICE", "CODELESS", "FAILED"}:
         assert calls[-1]["previousInterpretation"] == notice["interpretation"], signature
 
 
 @pytest.mark.parametrize("code", ["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"])
-def test_change_notice_restores_applied_row(flow, notice_flag, code):
+@pytest.mark.parametrize("prior", ["recommend", "clarify", "missing"])
+def test_change_notice_restores_applied_row(flow, notice_flag, code, prior):
     _, _, _, url, result, calls = flow
     persona = create_custom(flow)
     original = condition_notice()
@@ -833,11 +854,30 @@ def test_change_notice_restores_applied_row(flow, notice_flag, code):
             "WHERE payload->'executionVersions'->>'messageCode'=%s",
             (code,),
         )
+        if prior == "clarify":
+            clarified = rag_response(kind="CLARIFY")
+            conn.execute(
+                "UPDATE chat.messages SET payload=jsonb_set(jsonb_set(payload, "
+                "'{executionVersions,responseType}', '\"CLARIFY\"'::jsonb), "
+                "'{executionVersions,interpretation}', %s::jsonb) "
+                "WHERE payload->'executionVersions'->>'messageCode'='EXCLUDE_TITLE_UNSUPPORTED'",
+                (json.dumps(clarified["interpretation"]),),
+            )
+        elif prior == "missing":
+            conn.execute(
+                "UPDATE chat.messages SET payload=payload #- '{executionVersions,interpretation}' "
+                "WHERE payload->'executionVersions'->>'messageCode'='EXCLUDE_TITLE_UNSUPPORTED'"
+            )
     result["contractResponse"] = rag_response()
     send_chat(flow, persona, "후속 요청")
     signature = "CHAT-RESTORES-APPLIED-ROW"
-    assert calls[-1]["previousInterpretation"] == original["interpretation"], signature
-    assert calls[-1]["previousChangeNotApplied"] is True, signature
+    if prior == "recommend":
+        assert calls[-1]["previousInterpretation"] == original["interpretation"], signature
+        assert calls[-1]["previousChangeNotApplied"] is True, signature
+    else:
+        expected = rag_response(kind="CLARIFY")["interpretation"] if prior == "clarify" else None
+        assert calls[-1]["previousInterpretation"] == expected, signature
+        assert "previousChangeNotApplied" not in calls[-1], signature
     assert "previousConditionNoticeCode" not in calls[-1], signature
 
 
