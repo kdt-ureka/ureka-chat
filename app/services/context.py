@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.adapters.auth import Actor
 from app.errors import invalid
 from app.repositories.preferences import active_ott_ids
+from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
@@ -51,23 +52,50 @@ async def snapshot(
                 )
             ).scalars()
         ]
-    previous_interpretation = await conn.scalar(
-        text(
-            "SELECT interpretation FROM ("
-            "SELECT m.payload->'executionVersions'->'interpretation' AS interpretation,r.completed_at,"
-            "r.chat_request_id AS identity FROM chat.chat_requests r JOIN chat.messages m "
-            "ON m.message_id=r.assistant_message_id "
-            "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
-            "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
-            "AND m.payload->'executionVersions'->>'responseType' IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE') "
-            "UNION ALL SELECT execution_versions->'interpretation',completed_at,run_id "
-            "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
-            "AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY') "
-            "AND CAST(:conversation AS uuid) IS NULL) q "
-            "WHERE interpretation IS NOT NULL ORDER BY completed_at DESC,identity DESC LIMIT 1"
-        ),
-        {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+    history = (
+        (
+            await conn.execute(
+                text(
+                    """
+                WITH completed_chat AS (
+                    SELECT r.chat_request_id AS identity, r.completed_at,
+                           m.payload->'executionVersions'->'interpretation' AS interpretation,
+                           m.payload->'executionVersions'->>'responseType' AS response_type,
+                           m.payload->'executionVersions'->>'messageCode' AS message_code
+                    FROM chat.chat_requests r JOIN chat.messages m ON m.message_id=r.assistant_message_id
+                    WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED'
+                      AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid))
+                ), latest AS (
+                    SELECT identity, response_type, message_code FROM completed_chat
+                    WHERE CAST(:conversation AS uuid) IS NOT NULL
+                    ORDER BY completed_at DESC, identity DESC LIMIT 1
+                ), restored AS (
+                    SELECT identity, interpretation, message_code FROM (
+                        SELECT identity, completed_at, interpretation, message_code FROM completed_chat
+                        WHERE response_type IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE')
+                          AND message_code IS DISTINCT FROM 'CONDITION_LIMIT_EXCEEDED'
+                          AND message_code IS DISTINCT FROM 'CONDITION_TARGET_UNSPECIFIED'
+                        UNION ALL
+                        SELECT run_id, completed_at, execution_versions->'interpretation', NULL
+                        FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona
+                          AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY')
+                          AND CAST(:conversation AS uuid) IS NULL
+                    ) candidates WHERE interpretation IS NOT NULL
+                    ORDER BY completed_at DESC, identity DESC LIMIT 1
+                )
+                SELECT latest.identity AS latest_id, latest.response_type AS latest_type,
+                       latest.message_code AS latest_code, restored.identity AS restored_id,
+                       restored.interpretation, restored.message_code AS restored_code
+                FROM (SELECT 1) anchor LEFT JOIN latest ON TRUE LEFT JOIN restored ON TRUE
+                """
+                ),
+                {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+            )
+        )
+        .mappings()
+        .one_or_none()
     )
+    previous_interpretation = history["interpretation"] if history else None
     saved_preferences = persona["definition"].get("preferences", {})
     preferences = {
         key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
@@ -77,7 +105,7 @@ async def snapshot(
     if "genreIds" in body:
         preferences = {**preferences, "genreIds": body["genreIds"]}
     conditions = deepcopy(body.get("conditions", {}))
-    return {
+    result: InputSnapshot = {
         "contextMessageIds": refs,
         "screenConditions": conditions,
         "finalOverrides": deepcopy(body.get("finalOverrides", {})),
@@ -94,3 +122,12 @@ async def snapshot(
             "targetCount": 3,
         },
     }
+    if history and history["latest_type"] == "CONDITION_NOTICE" and isinstance(previous_interpretation, dict):
+        latest_id, restored_id = history["latest_id"], history["restored_id"]
+        restored_code = history["restored_code"]
+        if history["latest_code"] in CHANGE_NOTICE_CODES:
+            if previous_interpretation.get("intent") in {"recommend", "refine"}:
+                result["previousChangeNotApplied"] = True
+        elif latest_id == restored_id and restored_code in UNSUPPORTED_NOTICE_CODES:
+            result["previousConditionNoticeCode"] = restored_code
+    return result

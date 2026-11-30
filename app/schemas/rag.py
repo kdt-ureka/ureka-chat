@@ -2,7 +2,7 @@
 
 import json
 import unicodedata
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -175,12 +175,19 @@ ConditionNoticeCode = Literal[
 ]
 
 
+ChangeNoticeCode = Literal["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"]
+UNSUPPORTED_NOTICE_CODES = frozenset(get_args(ConditionNoticeCode))
+CHANGE_NOTICE_CODES = frozenset(get_args(ChangeNoticeCode))
+
+
 class RagResponse(StrictModel):
     contractVersion: Literal["recommend-rag-v1"]
     responseType: Literal["RECOMMEND", "CLARIFY", "OUT_OF_SCOPE", "CONDITION_NOTICE"]
     recommendations: list[RagPick] | None = Field(max_length=3)
     notice: Nonblank | None
-    messageCode: Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | ConditionNoticeCode | None
+    messageCode: (
+        Literal["M1", "M3", "M5", "TITLE_SEARCH_UNAVAILABLE"] | ConditionNoticeCode | ChangeNoticeCode | None
+    )
     aiGenerated: bool
     shortage: bool
     suggestedGenres: Ids
@@ -243,6 +250,11 @@ class RagResponse(StrictModel):
                     or set(self.metadata.execution) != {"interpret"}
                 ):
                     raise ValueError("Invalid condition notice")
+                is_change_notice = self.messageCode in CHANGE_NOTICE_CODES
+                if is_change_notice and self.metadata.ignoredConditions:
+                    raise ValueError("Invalid change notice metadata")
+                if is_change_notice:
+                    return self
                 filters = self.interpretation.filters
                 conditions = self.interpretation.effectiveConditions
                 candidates = (

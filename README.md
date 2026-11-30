@@ -209,3 +209,20 @@ UPDATE chat.paid_call_control SET paused = true WHERE singleton;
 ```sh
 docker compose run --build --rm test python -m pytest tests/integration/test_guest_genre_budget.py -q
 ```
+
+### 조건 안내 후속 요청 검증
+
+Chat은 Recommend 안내 6종을 검증하고 저장합니다. 후속 필드 전송은
+`CHAT_RECOMMEND_NOTICE_CONTEXT_ENABLED`를 기본 `false`로 둡니다. 모든 Recommend
+인스턴스가 새 요청 필드를 수신할 수 있을 때 Chat API와 worker에 함께 적용합니다.
+
+고정 Recommend 커밋 `46d6618ca423b8a640fd31c0a08b954a1b496d94`을
+`../ureka-recommend`에 체크아웃한 뒤, 전용 PostgreSQL과 두 서비스의 실제 계약 경계를 검증합니다.
+모델과 카탈로그에는 합성 응답을 사용합니다.
+
+```sh
+docker compose run --build --rm \
+  -v "$PWD/../ureka-recommend:/recommend:ro" \
+  -e TEST_RECOMMEND_CHECKOUT=/recommend test \
+  python -m pytest -q tests/integration/test_recommend_notice_compatibility.py
+```
