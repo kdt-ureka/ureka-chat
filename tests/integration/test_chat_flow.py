@@ -781,14 +781,24 @@ def test_all_notice_codes_persist_without_cards(flow, notice_flag, code, filters
     assert calls[-1]["excludedContentIds"] == [CONTENT], signature
 
 
-@pytest.mark.parametrize("later_response", [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND"])
+@pytest.mark.parametrize("later_response", [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND", "LEGACY_NOTICE"])
 def test_notice_context_requires_same_completed_row(flow, notice_flag, later_response):
-    _, _, _, _, result, calls = flow
+    _, _, _, url, result, calls = flow
     persona = create_custom(flow)
     notice = condition_notice()
     result["contractResponse"] = notice
     send_chat(flow, persona, "제목으로 제외")
-    if later_response is not None:
+    if later_response == "LEGACY_NOTICE":
+        result["contractResponse"] = condition_notice(
+            "REFERENCE_TITLE_UNSUPPORTED", filters={"referenceTitles": ["기준 작품"]}
+        )
+        send_chat(flow, persona, "다른 조건")
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "UPDATE chat.messages SET payload=payload #- '{executionVersions,interpretation}' "
+                "WHERE payload->'executionVersions'->>'messageCode'='REFERENCE_TITLE_UNSUPPORTED'"
+            )
+    elif later_response is not None:
         result["contractResponse"] = rag_response(kind=later_response)
         send_chat(flow, persona, "다른 질문")
     result["contractResponse"] = rag_response()
@@ -798,7 +808,7 @@ def test_notice_context_requires_same_completed_row(flow, notice_flag, later_res
         assert calls[-1]["previousConditionNoticeCode"] == notice["messageCode"], signature
     else:
         assert "previousConditionNoticeCode" not in calls[-1], signature
-    if later_response in {None, "OUT_OF_SCOPE"}:
+    if later_response in {None, "OUT_OF_SCOPE", "LEGACY_NOTICE"}:
         assert calls[-1]["previousInterpretation"] == notice["interpretation"], signature
 
 
