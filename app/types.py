@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import JsonValue
 
@@ -29,6 +29,8 @@ class InputSnapshot(TypedDict):
     screenConditions: NotRequired[JsonObject]
     finalOverrides: NotRequired[JsonObject]
     previousInterpretation: NotRequired[JsonObject | None]
+    previousConditionNoticeCode: NotRequired[str]
+    previousChangeNotApplied: NotRequired[Literal[True]]
     requestKind: NotRequired[str]
     contextMessageIds: list[str]
     providerInput: ProviderInput

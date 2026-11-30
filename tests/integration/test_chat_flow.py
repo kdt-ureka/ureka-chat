@@ -7,6 +7,7 @@ import httpx
 import psycopg
 import pytest
 
+from app.config import get_settings
 from app.main import app
 from tests.integration.test_persona_api import GENRES, SYSTEM
 from tests.rag_fixtures import condition_notice, rag_response
@@ -730,3 +731,115 @@ def test_missing_final_genre_override_preserves_selection(flow):
     assert response.status_code == 201
     assert calls[-1]["conditions"]["genreIds"] == GENRES
     assert "genreIds" not in calls[-1]["finalOverrides"]
+
+
+@pytest.fixture
+def notice_flag():
+    settings = get_settings()
+    original = settings.chat_recommend_notice_context_enabled
+    settings.chat_recommend_notice_context_enabled = True
+    yield settings
+    settings.chat_recommend_notice_context_enabled = original
+
+
+@pytest.mark.parametrize(
+    ("code", "filters", "copy"),
+    [
+        ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}, "작품 제목으로 제외할 수 없어요"),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"]}, "비슷한 작품을 찾는 조건을 빼고"),
+        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode"}, "회차 조건을 빼고"),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 60}, "시간 조건을 빼고"),
+        ("CONDITION_LIMIT_EXCEEDED", {}, "이번 요청을 적용하지 못했어요"),
+        ("CONDITION_TARGET_UNSPECIFIED", {}, "줄이거나 빼려는 조건을 구체적으로 알려 주세요"),
+    ],
+)
+def test_all_notice_codes_persist_without_cards(flow, notice_flag, code, filters, copy):
+    _, _, _, url, result, calls = flow
+    persona = create_custom(flow)
+    send_chat(flow, persona, "추천해줘")
+    notice = condition_notice(code, filters=filters)
+    if code in {"CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"}:
+        notice["interpretation"] = rag_response()["interpretation"]
+    if code == "CONDITION_TARGET_UNSPECIFIED":
+        limit = condition_notice("CONDITION_LIMIT_EXCEEDED", filters={})
+        limit["interpretation"] = notice["interpretation"]
+        result["contractResponse"] = limit
+        send_chat(flow, persona, "조건 추가")
+    result["contractResponse"] = notice
+    response, state = send_chat(flow, persona, "후속 요청")
+    signature = "CHAT-NOTICE-PERSISTED-CODE"
+    assert state["status"] == "COMPLETED" and copy in state["assistantMessage"]["text"], signature
+    assert "event: done" in response.text and "event: result" not in response.text, signature
+    with psycopg.connect(url) as conn:
+        versions = conn.execute(
+            "SELECT payload->'executionVersions' FROM chat.messages WHERE role='ASSISTANT' "
+            "ORDER BY sequence_no DESC LIMIT 1"
+        ).fetchone()[0]
+    assert versions["messageCode"] == code and versions["interpretation"] == notice["interpretation"], (
+        signature
+    )
+    assert calls[-1]["excludedContentIds"] == [CONTENT], signature
+
+
+@pytest.mark.parametrize("later_response", [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND"])
+def test_notice_context_requires_same_completed_row(flow, notice_flag, later_response):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    notice = condition_notice()
+    result["contractResponse"] = notice
+    send_chat(flow, persona, "제목으로 제외")
+    if later_response is not None:
+        result["contractResponse"] = rag_response(kind=later_response)
+        send_chat(flow, persona, "다른 질문")
+    result["contractResponse"] = rag_response()
+    send_chat(flow, persona, "그 조건은 빼줘")
+    signature = "CHAT-NOTICE-SAME-COMPLETED-ROW"
+    if later_response is None:
+        assert calls[-1]["previousConditionNoticeCode"] == notice["messageCode"], signature
+    else:
+        assert "previousConditionNoticeCode" not in calls[-1], signature
+    if later_response in {None, "OUT_OF_SCOPE"}:
+        assert calls[-1]["previousInterpretation"] == notice["interpretation"], signature
+
+
+@pytest.mark.parametrize("code", ["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"])
+def test_change_notice_restores_applied_row(flow, notice_flag, code):
+    _, _, _, url, result, calls = flow
+    persona = create_custom(flow)
+    original = condition_notice()
+    result["contractResponse"] = original
+    send_chat(flow, persona, "제목으로 제외")
+    limit = condition_notice("CONDITION_LIMIT_EXCEEDED")
+    result["contractResponse"] = limit
+    send_chat(flow, persona, "조건을 더 추가")
+    if code == "CONDITION_TARGET_UNSPECIFIED":
+        result["contractResponse"] = condition_notice(code)
+        send_chat(flow, persona, "응")
+    # A distinctive persisted value makes row selection observable even though valid notices echo the prior state.
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.messages SET payload=jsonb_set(payload, "
+            "'{executionVersions,interpretation,semanticQuery}', to_jsonb('보류된 상태'::text)) "
+            "WHERE payload->'executionVersions'->>'messageCode'=%s",
+            (code,),
+        )
+    result["contractResponse"] = rag_response()
+    send_chat(flow, persona, "후속 요청")
+    signature = "CHAT-RESTORES-APPLIED-ROW"
+    assert calls[-1]["previousInterpretation"] == original["interpretation"], signature
+    assert calls[-1]["previousChangeNotApplied"] is True, signature
+    assert "previousConditionNoticeCode" not in calls[-1], signature
+
+
+def test_worker_notice_context_respects_send_flag(flow, notice_flag):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    result["contractResponse"] = condition_notice()
+    send_chat(flow, persona, "제목으로 제외")
+    signature = "CHAT-WORKER-NOTICE-SEND-FLAG"
+    assert "previousConditionNoticeCode" not in calls[-1], signature
+    send_chat(flow, persona, "응")
+    assert calls[-1]["previousConditionNoticeCode"] == "EXCLUDE_TITLE_UNSUPPORTED", signature
+    notice_flag.chat_recommend_notice_context_enabled = False
+    send_chat(flow, persona, "응")
+    assert "previousConditionNoticeCode" not in calls[-1], signature

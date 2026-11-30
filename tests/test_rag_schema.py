@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.rag import RagResponse
-from tests.rag_fixtures import rag_response
+from tests.rag_fixtures import condition_notice, rag_response
 
 
 def validate_valid(payload):
@@ -124,3 +124,14 @@ def test_tv_runtime_and_sources_must_be_removed_together():
     del payload["interpretation"]["filters"]["runtimeMin"]
     payload["interpretation"]["conditionSources"] = {"filters.runtimeMin": "CURRENT_TEXT"}
     assert rejected(payload), "RAG-REJECT-MALFORMED"
+
+
+@pytest.mark.parametrize("invalid_field", ["ignoredConditions", "execution"])
+def test_change_notice_rejects_invalid_metadata(invalid_field):
+    payload = condition_notice("CONDITION_LIMIT_EXCEEDED", filters={})
+    metadata = payload["metadata"]
+    if invalid_field == "ignoredConditions":
+        metadata[invalid_field] = [{"field": "minRuntimeMinutes", "reason": "TV_RUNTIME_UNAVAILABLE"}]
+    else:
+        metadata[invalid_field]["search"] = {"attempts": 1}
+    assert rejected(payload), "CHAT-CHANGE-NOTICE-METADATA"

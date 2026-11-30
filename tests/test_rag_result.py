@@ -403,3 +403,22 @@ def test_condition_notice_and_empty_result_text(setup):
         "조건에 맞는 작품을 찾지 못했어요. 인물 이름이나 다른 조건을 바꿔 다시 요청해 보세요. " + policy
     ), "AC-T2-NOTICE-TEXT"
     assert cards == [], "AC-T2-NOTICE-TEXT"
+
+
+@pytest.mark.parametrize("mismatch", ["state", "omitted", "target_without_flag"])
+def test_change_notice_matches_sent_request(setup, mismatch):
+    app, _, snap, response = setup
+    code = "CONDITION_TARGET_UNSPECIFIED" if mismatch == "target_without_flag" else "CONDITION_LIMIT_EXCEEDED"
+    response.update(condition_notice(code, filters={}))
+    previous = json.loads(json.dumps(response["interpretation"]))
+    snap["previousInterpretation"] = previous
+    if mismatch == "state":
+        previous["semanticQuery"] = "다른 조건"
+    if mismatch == "omitted":
+        previous["filters"]["genresAny"] = []
+    try:
+        asyncio.run(resolve_result(app, snap))
+    except DomainError as exc:
+        assert exc.status == 502, "CHAT-CHANGE-NOTICE-REQUEST-MISMATCH"
+    else:
+        pytest.fail("CHAT-CHANGE-NOTICE-REQUEST-MISMATCH")
