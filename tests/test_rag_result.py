@@ -253,15 +253,15 @@ def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count):
             pytest.fail("RAG-EXCLUSION-CAP")
 
 
-def test_m5_uses_fixed_fallback_headline(setup):
+@pytest.mark.parametrize("legacy_evidence", [False, True])
+def test_m5_uses_fixed_fallback_headline(setup, legacy_evidence):
     app, _, snap, response = setup
     identity = str(uuid4())
+    pick = {"contentId": identity, "reason": "안전 대체 이유"}
+    if legacy_evidence:
+        pick["evidence"] = ["overview"]
     response.clear()
-    response.update(
-        rag_response(
-            [{"contentId": identity, "reason": "안전 대체 이유", "evidence": ["overview"]}], generated=False
-        )
-    )
+    response.update(rag_response([pick], generated=False))
 
     def provider(request):
         return httpx.Response(
@@ -272,7 +272,10 @@ def test_m5_uses_fixed_fallback_headline(setup):
         )
 
     app.state.provider_transport = httpx.MockTransport(provider)
-    result, _ = asyncio.run(resolve_result(app, snap))
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert cards and cards[0]["reason"] == pick["reason"]
+    assert "evidence" not in cards[0]
+    assert result["recommendations"] == [{"contentId": identity, "reason": pick["reason"]}]
     assert result["replyText"].startswith("요청 조건에 가까운 작품이에요."), "RAG-M5-HEADLINE"
     assert result["aiGenerated"] is False
 

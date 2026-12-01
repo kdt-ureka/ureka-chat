@@ -126,7 +126,8 @@ class RagInterpretation(StrictModel):
 class RagPick(StrictModel):
     contentId: str
     reason: Nonblank
-    evidence: list[Evidence] = Field(min_length=1, max_length=6)
+    # Legacy producer field. An omitted field is accepted, but an explicit value must be valid.
+    evidence: list[Evidence] = Field(default_factory=list, min_length=1, max_length=6)
 
     @model_validator(mode="after")
     def identity(self) -> Self:
