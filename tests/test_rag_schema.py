@@ -26,11 +26,13 @@ def rejected(payload):
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3])
-def test_recommendation_counts_and_provenance(count):
-    payload = rag_response(
-        [{"contentId": str(uuid4()), "reason": "이유", "evidence": ["overview"]} for _ in range(count)],
-        generated=False,
-    )
+@pytest.mark.parametrize("legacy_evidence", [False, True])
+def test_recommendation_counts_and_provenance(count, legacy_evidence):
+    items = [{"contentId": str(uuid4()), "reason": "이유"} for _ in range(count)]
+    if legacy_evidence:
+        for item in items:
+            item["evidence"] = ["overview"]
+    payload = rag_response(items, generated=False)
     validated = validate_valid(payload)
     assert validated.shortage == (count < 3)
     assert validated.aiGenerated is False
@@ -96,6 +98,7 @@ def test_invalid_response_fields(path, value):
         {"contentId": str(uuid4()).upper()},
         {"contentId": uuid4().hex},
         {"reason": "  "},
+        {"evidence": None},
         {"evidence": []},
         {"evidence": ["overview", "overview"]},
         {"evidence": ["private-raw-value"]},
