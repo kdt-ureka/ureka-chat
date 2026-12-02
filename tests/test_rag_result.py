@@ -299,6 +299,9 @@ def test_execution_stage_allowlist(setup, stage):
         ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "excludeTitles": ["다른 작품"]}, {}),
         ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}, {}),
         ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode", "referenceTitles": ["작품"]}, {}),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "media": "tv", "runtimeMin": 0}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"referenceTitles": ["작품"], "media": "tv", "runtimeMin": 0}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"excludeTitles": ["작품"], "media": "tv"}, {"maxRuntimeMinutes": 60}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 0}, {}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMax": 90}, {}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv"}, {"minRuntimeMinutes": 30}),
@@ -313,9 +316,7 @@ def test_condition_notice_contract(setup, code, filters, effective):
     assert cards is None and result["executionVersions"]["messageCode"] == code, "AC-T1-NOTICE-CONTRACT"
     assert len(calls) == 1, "AC-T1-NOTICE-CONTRACT"
 
-    wrong_code = (
-        "REFERENCE_TITLE_UNSUPPORTED" if code == "EXCLUDE_TITLE_UNSUPPORTED" else "EXCLUDE_TITLE_UNSUPPORTED"
-    )
+    wrong_code = "EXCLUDE_TITLE_UNSUPPORTED" if filters.get("scopeNote") else "EPISODE_TARGET_UNSUPPORTED"
     for mutation in [
         {"messageCode": wrong_code},
         {"messageCode": "M1"},

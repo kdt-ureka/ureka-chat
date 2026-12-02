@@ -276,8 +276,15 @@ class RagResponse(StrictModel):
                         "TV_RUNTIME_UNSUPPORTED",
                     ),
                 )
-                expected_code = next((code for matched, code in candidates if matched), None)
-                if self.messageCode is None or self.messageCode != expected_code:
+                # During the title-search rollout, either priority can have produced the notice.
+                matched_codes = [code for matched, code in candidates if matched]
+                without_titles = [
+                    code
+                    for code in matched_codes
+                    if code not in {"REFERENCE_TITLE_UNSUPPORTED", "EXCLUDE_TITLE_UNSUPPORTED"}
+                ]
+                expected_codes = {*matched_codes[:1], *without_titles[:1]}
+                if self.messageCode not in expected_codes:
                     raise ValueError("Condition notice code does not match interpretation")
             elif (
                 self.notice is not None
