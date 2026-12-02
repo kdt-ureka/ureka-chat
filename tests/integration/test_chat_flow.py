@@ -781,6 +781,28 @@ def test_all_notice_codes_persist_without_cards(flow, notice_flag, code, filters
     assert calls[-1]["excludedContentIds"] == [CONTENT], signature
 
 
+@pytest.mark.parametrize("code", ["REFERENCE_TITLE_UNSUPPORTED", "TV_RUNTIME_UNSUPPORTED"])
+def test_title_transition_notice_is_restored_with_received_code(flow, notice_flag, code):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    filters = {"referenceTitles": ["기준 작품"], "media": "tv", "runtimeMax": 40}
+    notice = condition_notice(code, filters=filters)
+    result["contractResponse"] = notice
+
+    response, state = send_chat(flow, persona, "기준 작품과 비슷한 40분 이하 TV 추천")
+    assert state["status"] == "COMPLETED"
+    assert "event: done" in response.text and "event: result" not in response.text
+    assert ("시간 조건을 빼고" if code == "TV_RUNTIME_UNSUPPORTED" else "비슷한 작품") in (
+        state["assistantMessage"]["text"]
+    )
+
+    result["contractResponse"] = rag_response()
+    _, follow_up = send_chat(flow, persona, "그 조건은 빼줘")
+    assert follow_up["status"] == "COMPLETED"
+    assert calls[-1]["previousInterpretation"] == notice["interpretation"]
+    assert calls[-1]["previousConditionNoticeCode"] == code
+
+
 @pytest.mark.parametrize(
     "later_response",
     [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND", "LEGACY_NOTICE", "CODELESS", "FAILED", "GENRE"],
