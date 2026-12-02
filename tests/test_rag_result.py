@@ -355,6 +355,38 @@ def test_condition_notice_contract(setup, code, filters, effective):
         pytest.fail("AC-T1-NOTICE-CONTRACT")
 
 
+@pytest.mark.parametrize(
+    ("filters", "code"),
+    [
+        (
+            {"referenceTitles": ["기준 작품"], "excludeTitles": ["제외 작품"]},
+            "EXCLUDE_TITLE_UNSUPPORTED",
+        ),
+        (
+            {"scopeNote": "episode", "media": "tv", "runtimeMax": 40},
+            "TV_RUNTIME_UNSUPPORTED",
+        ),
+        (
+            {
+                "referenceTitles": ["기준 작품"],
+                "excludeTitles": ["제외 작품"],
+                "media": "tv",
+                "runtimeMax": 40,
+            },
+            "EXCLUDE_TITLE_UNSUPPORTED",
+        ),
+    ],
+)
+def test_condition_notice_rejects_matching_but_nonpriority_code(setup, filters, code):
+    app, _, snap, response = setup
+    response.update(condition_notice(code, filters=filters))
+
+    with pytest.raises(DomainError, match="AI_UPSTREAM_ERROR") as exc:
+        asyncio.run(resolve_result(app, snap))
+
+    assert exc.value.status == 502
+
+
 @pytest.mark.parametrize("field", tuple(condition_notice()))
 def test_condition_notice_requires_every_response_field(setup, field):
     app, _, snap, response = setup
