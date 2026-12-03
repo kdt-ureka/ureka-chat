@@ -89,14 +89,20 @@ def test_conditions_persist_and_clear(flow):
 
 def test_custom_chat_automatically_excludes_previous(flow):
     client, headers, _, _, _, calls = flow
-    persona = create_custom(flow)
+    create_custom(flow)
+    conversation = None
     for _ in range(3):
         r = client.post(
-            f"/api/chat/v1/personas/{persona}/chat-requests",
-            json={"text": "next"},
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": conversation, "text": "next"},
             headers={**headers, "Idempotency-Key": str(uuid4())},
         )
         assert "event: done" in r.text
+        conversation = next(
+            json.loads(line[6:])["conversationId"]
+            for line in r.text.splitlines()
+            if line.startswith("data: ")
+        )
     assert calls[-1]["excludedContentIds"] == [CONTENT], "DOC-PREVIOUS"
 
 
@@ -185,10 +191,10 @@ def test_old_stored_card_is_read_in_documented_shape(flow):
     import psycopg
 
     client, headers, _, url, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     r = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "store"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "store"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in r.text
@@ -220,7 +226,7 @@ def test_openapi_documents_input_requirements(flow):
     parameters = doc["paths"]["/api/chat/v1/recommendations"]["post"]["parameters"]
     key = next(p for p in parameters if p["name"] == "idempotency-key")
     assert key["required"] is True and key["schema"].get("format") == "uuid", "DOC-INPUT-SCHEMA"
-    text = doc["components"]["schemas"]["ChatInput"]["properties"]["text"]
+    text = doc["components"]["schemas"]["ConversationChatInput"]["properties"]["text"]
     assert text["minLength"] == 1 and text["maxLength"] == 2000, "DOC-INPUT-SCHEMA"
 
 
@@ -231,7 +237,7 @@ def test_worker_timeout_message_sse_state_and_replay(flow, monkeypatch, failure)
     import app.worker as worker
 
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     original_claim = worker.claim
 
     async def failed_claim():
@@ -245,8 +251,8 @@ def test_worker_timeout_message_sse_state_and_replay(flow, monkeypatch, failure)
 
     monkeypatch.setattr(worker, "claim", failed_claim)
     headers = {**headers, "Idempotency-Key": str(uuid4())}
-    path = f"/api/chat/v1/personas/{persona}/chat-requests"
-    response = client.post(path, json={"text": "timeout"}, headers=headers)
+    path = "/api/chat/v1/conversations/chat-requests"
+    response = client.post(path, json={"conversationId": None, "text": "timeout"}, headers=headers)
     assert "event: error" in response.text and "event: done" not in response.text
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     error = events[-1]
@@ -257,7 +263,7 @@ def test_worker_timeout_message_sse_state_and_replay(flow, monkeypatch, failure)
     state_path = "/api/chat/v1/chat-requests/" + identity
     state = client.get(state_path, headers=headers).json()["data"]["chatRequest"]
     assert state["error"] == {"code": "AI_TIMEOUT", "message": "AI 응답이 지연되고 있습니다"}
-    replay = client.post(path, json={"text": "timeout"}, headers=headers)
+    replay = client.post(path, json={"conversationId": None, "text": "timeout"}, headers=headers)
     assert replay.json()["data"]["chatRequest"]["status"] == "FAILED"
     assert client.get(state_path, headers=headers).json()["data"]["chatRequest"]["error"] == state["error"]
     assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1

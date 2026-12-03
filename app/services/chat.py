@@ -5,11 +5,12 @@ from sqlalchemy import text
 
 from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions
+from app.conversation_rules import CONVERSATION_LIMIT, conversation_title
 from app.errors import DomainError, not_found
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
-from app.schemas.chat import ChatInput
+from app.schemas.chat import ConversationChatInput
 from app.services.context import snapshot
 from app.services.idempotency import begin_key
 from app.services.paid_calls import ensure_paid_calls_allowed
@@ -20,44 +21,97 @@ from app.types import JsonObject
 
 
 async def accept_chat(
-    actor: Actor, persona_id: str, body: ChatInput, key: str | None, *, app: FastAPI = None
+    actor: Actor, body: ConversationChatInput, key: str | None, *, app: FastAPI | None = None
 ) -> tuple[JsonObject, bool]:
     require_recommendation_member(actor)
+    body_json = body.model_dump(mode="json", exclude_unset=True)
     async with database() as conn:
         await ensure_actor(conn, actor)
-        persona = await owned_persona(conn, actor, persona_id)
-        if persona["kind"] != "CUSTOM":
+        persona_id = await conn.scalar(
+            text("SELECT persona_id FROM chat.personas WHERE owner_actor_id=:actor AND kind='CUSTOM'"),
+            {"actor": actor.actor_id},
+        )
+        if persona_id is None:
             raise not_found()
+        persona_id = str(persona_id)
+        persona = await owned_persona(conn, actor, persona_id)
         identity, existing = await begin_key(
             conn,
             actor,
-            "POST /personas/{personaId}/chat-requests",
-            f"/personas/{persona_id}/chat-requests",
+            "POST /conversations/chat-requests",
+            "/conversations/chat-requests",
             key,
-            body.model_dump(exclude_unset=True),
+            body_json,
             persona_id,
+            replay_processing=True,
         )
         if existing:
-            return existing["response_snapshot"], True
+            if existing["status"] == "INVALIDATED":
+                raise not_found()
+            original = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT chat_request_id, conversation_id, status FROM chat.chat_requests "
+                            "WHERE chat_request_id=:request AND actor_id=:actor"
+                        ),
+                        {"request": existing["result_ref"].get("chatRequestId"), "actor": actor.actor_id},
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if not original:
+                raise not_found()
+            return {
+                "chatRequest": {
+                    "chatRequestId": str(original["chat_request_id"]),
+                    "conversationId": str(original["conversation_id"]),
+                    "status": original["status"],
+                }
+            }, True
+        conversation = body.conversationId
+        if conversation is not None and not await conn.scalar(
+            text(
+                "SELECT 1 FROM chat.conversations WHERE conversation_id=:id AND actor_id=:actor AND persona_id=:persona"
+            ),
+            {"id": conversation, "actor": actor.actor_id, "persona": persona_id},
+        ):
+            raise not_found()
         await ensure_paid_calls_allowed(conn)
         if app is not None:
             await validate_conditions(app, body)
-        conversation = await conn.scalar(
-            text(
-                "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id) VALUES (:id,:actor,:persona) "
-                "ON CONFLICT (actor_id,persona_id) DO UPDATE SET actor_id=EXCLUDED.actor_id RETURNING conversation_id"
-            ),
-            {"id": new_id(), "actor": actor.actor_id, "persona": persona_id},
-        )
+        if conversation is None:
+            count = await conn.scalar(
+                text("SELECT COUNT(*) FROM chat.conversations WHERE actor_id=:actor"),
+                {"actor": actor.actor_id},
+            )
+            if count >= CONVERSATION_LIMIT:
+                raise DomainError(
+                    409,
+                    "CHAT_CONVERSATION_LIMIT_EXCEEDED",
+                    "대화는 최대 10개까지 만들 수 있습니다. 기존 대화를 삭제한 뒤 다시 시도해 주세요.",
+                )
+            conversation = new_id()
+            await conn.execute(
+                text(
+                    "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,title) "
+                    "VALUES (:id,:actor,:persona,:title)"
+                ),
+                {
+                    "id": conversation,
+                    "actor": actor.actor_id,
+                    "persona": persona_id,
+                    "title": conversation_title(body.text),
+                },
+            )
         active = await conn.scalar(
             text("SELECT 1 FROM chat.chat_requests WHERE conversation_id=:id AND status='PROCESSING'"),
             {"id": conversation},
         )
         if active:
             raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변을 생성 중입니다")
-        snap = await snapshot(
-            conn, actor, persona, body=body.model_dump(exclude_unset=True), conversation=conversation
-        )
+        snap = await snapshot(conn, actor, persona, body=body_json, conversation=conversation)
         snap["idempotencyId"] = identity
         selected = snap["providerInput"]["preferences"].get("ottProviderIds", [])
         snap["selectedOttProviderIds"] = selected
@@ -89,6 +143,17 @@ async def accept_chat(
                 "snapshot": json.dumps(snap),
                 "date": usage_date,
             },
+        )
+        await conn.execute(
+            text(
+                "UPDATE chat.idempotency_keys SET scope_conversation_id=:conversation, "
+                "result_ref=jsonb_build_object('chatRequestId', CAST(:request AS text)) WHERE idempotency_id=:id"
+            ),
+            {"conversation": conversation, "request": request, "id": identity},
+        )
+        await conn.execute(
+            text("UPDATE chat.conversations SET updated_at=CURRENT_TIMESTAMP WHERE conversation_id=:id"),
+            {"id": conversation},
         )
     return {"chatRequestId": request, "conversationId": str(conversation), "userMessageId": message}, False
 

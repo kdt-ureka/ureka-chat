@@ -38,7 +38,7 @@ def test_persona_creation_never_calls_recommend(flow):
 
 def test_old_recommend_response_is_rejected(flow):
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     original = app.state.provider_transport
 
     def old(request):
@@ -51,8 +51,8 @@ def test_old_recommend_response_is_rejected(flow):
     app.state.provider_transport = httpx.MockTransport(old)
     try:
         r = client.post(
-            f"/api/chat/v1/personas/{persona}/chat-requests",
-            json={"text": "추천"},
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": None, "text": "추천"},
             headers={**headers, "Idempotency-Key": str(uuid4())},
         )
         assert "event: error" in r.text and "event: done" not in r.text
@@ -67,13 +67,15 @@ def test_chat_processing_deadline_is_fifteen_seconds(api):
     import psycopg
 
     from app.adapters.auth import actor_from_token
-    from app.schemas.chat import ChatInput
+    from app.schemas.chat import ConversationChatInput
     from app.services.chat import accept_chat
 
     client, headers, _, url = api
-    persona = create_custom(api)
+    create_custom(api)
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
-    accepted, _ = asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
+    accepted, _ = asyncio.run(
+        accept_chat(actor, ConversationChatInput(conversationId=None, text="pending"), str(uuid4()))
+    )
     with psycopg.connect(url) as conn:
         seconds = conn.execute(
             "SELECT EXTRACT(EPOCH FROM processing_deadline_at-created_at) FROM chat.chat_requests WHERE chat_request_id=%s",
@@ -112,7 +114,7 @@ def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
     from tests.integration.test_persona_api import GENRES, SYSTEM
 
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     original = app.state.provider_transport
     calls = []
 
@@ -134,8 +136,8 @@ def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
         assert response.status_code == 400
         assert response.json()["error"]["code"] == "UNKNOWN_OR_INACTIVE_OPTION"
         response = client.post(
-            f"/api/chat/v1/personas/{persona}/chat-requests",
-            json={"text": "추천"},
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": None, "text": "추천"},
             headers={**headers, "Idempotency-Key": str(uuid4())},
         )
         assert response.status_code == 200
@@ -158,12 +160,12 @@ def test_recommend_input_error_reaches_sync_and_sse_clients(flow):
 
 def test_zero_candidates_complete_with_empty_recommendation(flow):
     client, headers, _, _, result, searches = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     result["recommendations"] = []
     result["replyText"] = "결과가 없습니다. 조건을 바꿔 주세요."
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "추천"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "추천"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text
@@ -178,9 +180,11 @@ def test_zero_candidates_complete_with_empty_recommendation(flow):
 
 def send(flow, persona, text="추천", **body):
     client, headers, *_ = flow
+    existing = client.get("/api/chat/v1/conversations", headers=headers).json()["data"]["items"]
+    conversation = next((item["conversationId"] for item in existing if item["personaId"] == persona), None)
     r = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": text, **body},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": conversation, "text": text, **body},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     frames = [json.loads(x[6:]) for x in r.text.splitlines() if x.startswith("data: ")]

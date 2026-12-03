@@ -7,10 +7,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 
 from app.adapters.auth import Actor
+from app.conversation_rules import CONVERSATION_LIMIT
 from app.errors import DomainError, not_found
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
-from app.services.personas import owned_persona
 from app.services.stored_results import stored_recommendation
 from app.types import JsonObject
 
@@ -36,6 +36,7 @@ def conversation_json(row: RowMapping) -> JsonObject:
         "conversationId": str(row["conversation_id"]),
         "personaId": str(row["persona_id"]),
         "personaType": row["kind"],
+        "title": row["title"],
         "lastMessageAt": row["last_message_at"],
         "updatedAt": row["updated_at"],
     }
@@ -47,26 +48,32 @@ BASE = (
 )
 
 
-async def persona_conversation(actor: Actor, persona: str) -> JsonObject:
+async def conversation_detail(actor: Actor, conversation: str, *, title: str | None = None) -> JsonObject:
+    if actor.kind != "MEMBER":
+        raise DomainError(403, "AUTH_FORBIDDEN", "")
+    params = {"actor": actor.actor_id, "id": conversation}
     async with database() as conn:
         await ensure_actor(conn, actor)
-        await owned_persona(conn, actor, persona)
-        row = (
-            (
-                await conn.execute(
-                    text(BASE + "WHERE c.actor_id=:actor AND c.persona_id=:persona"),
-                    {"actor": actor.actor_id, "persona": persona},
-                )
+        if title is not None:
+            await conn.execute(
+                text(
+                    "UPDATE chat.conversations SET title=:title WHERE actor_id=:actor AND conversation_id=:id"
+                ),
+                {**params, "title": title},
             )
+        row = (
+            (await conn.execute(text(BASE + "WHERE c.actor_id=:actor AND c.conversation_id=:id"), params))
             .mappings()
             .first()
         )
-    return {"conversation": conversation_json(row) if row else None}
+    if row is None:
+        raise not_found()
+    return {"conversation": conversation_json(row)}
 
 
 async def conversations(actor: Actor, limit: int, cursor: str | None) -> JsonObject:
     after, timestamp = None, None
-    if cursor:
+    if cursor is not None:
         try:
             pair = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
             if not isinstance(pair, list) or len(pair) != 2:
@@ -83,13 +90,18 @@ async def conversations(actor: Actor, limit: int, cursor: str | None) -> JsonObj
             {"id": after, "actor": actor.actor_id},
         ):
             raise DomainError(400, "COMMON_INVALID_CURSOR", "목록 위치를 확인해 주세요")
-        rows = (
+        result = (
             (
                 await conn.execute(
                     text(
-                        BASE + "WHERE c.actor_id=:actor AND (CAST(:after AS uuid) IS NULL OR "
+                        "SELECT totals.conversation_count,page.* FROM "
+                        "(SELECT count(*) AS conversation_count FROM chat.conversations WHERE actor_id=:actor) totals "
+                        "LEFT JOIN LATERAL ("
+                        + BASE
+                        + "WHERE c.actor_id=:actor AND (CAST(:after AS uuid) IS NULL OR "
                         "(c.updated_at,c.conversation_id)<(CAST(:stamp AS timestamptz),CAST(:after AS uuid))) "
-                        "ORDER BY c.updated_at DESC,c.conversation_id DESC LIMIT :limit"
+                        "ORDER BY c.updated_at DESC,c.conversation_id DESC LIMIT :limit) page ON true "
+                        "ORDER BY page.updated_at DESC,page.conversation_id DESC"
                     ),
                     {"actor": actor.actor_id, "after": after, "stamp": timestamp, "limit": limit + 1},
                 )
@@ -97,13 +109,20 @@ async def conversations(actor: Actor, limit: int, cursor: str | None) -> JsonObj
             .mappings()
             .all()
         )
+    count = result[0]["conversation_count"]
+    rows = result if result[0]["conversation_id"] is not None else []
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
         next_cursor = base64.urlsafe_b64encode(
             json.dumps([last["updated_at"].isoformat(), str(last["conversation_id"])]).encode()
         ).decode()
-    return {"items": [conversation_json(r) for r in rows[:limit]], "nextCursor": next_cursor}
+    return {
+        "items": [conversation_json(r) for r in rows[:limit]],
+        "nextCursor": next_cursor,
+        "conversationCount": count,
+        "conversationLimit": CONVERSATION_LIMIT,
+    }
 
 
 async def messages(actor: Actor, conversation: str | None, limit: int, cursor: str | None) -> JsonObject:
@@ -144,33 +163,30 @@ async def messages(actor: Actor, conversation: str | None, limit: int, cursor: s
     }
 
 
-async def delete_conversation(actor: Actor, persona: str) -> None:
+async def delete_conversation(actor: Actor, conversation: str) -> None:
+    if actor.kind != "MEMBER":
+        raise DomainError(403, "AUTH_FORBIDDEN", "")
+    params = {"id": conversation, "actor": actor.actor_id}
     async with database() as conn:
-        # Same subject/participant lock as acceptance and worker commit: serialize
-        # deletion with new messages and reject an executing request atomically.
         await ensure_actor(conn, actor)
-        await owned_persona(conn, actor, persona)
-        conversation = await conn.scalar(
-            text(
-                "SELECT conversation_id FROM chat.conversations WHERE actor_id=:actor AND persona_id=:persona FOR UPDATE"
-            ),
-            {"actor": actor.actor_id, "persona": persona},
+        exists = await conn.scalar(
+            text("SELECT 1 FROM chat.conversations WHERE conversation_id=:id AND actor_id=:actor FOR UPDATE"),
+            params,
         )
-        if conversation is not None:
-            busy = await conn.scalar(
-                text("SELECT 1 FROM chat.chat_requests WHERE conversation_id=:id AND status='PROCESSING'"),
-                {"id": conversation},
-            )
-            if busy:
-                raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변 생성 후 다시 시도해 주세요")
-            # Existing FKs cascade messages, requests, linked runs and items.
-            await conn.execute(
-                text("DELETE FROM chat.conversations WHERE conversation_id=:id"), {"id": conversation}
-            )
+        if not exists:
+            raise not_found()
+        busy = await conn.scalar(
+            text("SELECT 1 FROM chat.chat_requests WHERE conversation_id=:id AND status='PROCESSING'"),
+            params,
+        )
+        if busy:
+            raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변 생성 후 다시 시도해 주세요")
         await conn.execute(
             text(
-                "DELETE FROM chat.idempotency_keys WHERE actor_id=:actor AND scope_persona_id=:persona "
-                "AND endpoint_key='POST /personas/{personaId}/chat-requests'"
+                "UPDATE chat.idempotency_keys SET status='INVALIDATED',response_snapshot=NULL "
+                "WHERE actor_id=:actor AND scope_conversation_id=:id "
+                "AND endpoint_key='POST /conversations/chat-requests'"
             ),
-            {"actor": actor.actor_id, "persona": persona},
+            params,
         )
+        await conn.execute(text("DELETE FROM chat.conversations WHERE conversation_id=:id"), params)

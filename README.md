@@ -176,7 +176,9 @@ chat#36 리뷰 후속 계약: [docs#50](https://github.com/kdt-ureka/ureka-docs/
 - `GET /api/chat/v1/users/me/activity`: 회원 본인의 시청 클릭 작품 수(`watchedCount`).
 - `GET /api/chat/v1/users/me/preferences`: 회원의 장르·시대와 활성 이용 OTT 조회. 커스텀 페르소나가 없으면 장르·시대는 빈 배열.
 - `PATCH /api/chat/v1/users/me/preferences`: `{ "ottProviderIds": [] }` 형태로 회원 이용 OTT만 변경. 빈 배열은 OTT 추가 필터 해제. 카탈로그의 유효한 UUID를 중복 없이 받고, 조회/검증 실패 시 저장값을 보존.
-- `DELETE /api/chat/v1/personas/{personaId}/conversation`: 본인 대화 삭제 후 본문 없는 204. 대화가 없어도 접근 가능한 페르소나면 204이며, 처리 중 요청이 있으면 409 `CHAT_REQUEST_IN_PROGRESS` / “답변 생성 후 다시 시도해 주세요”.
+- `GET /api/chat/v1/conversations`: 회원 본인 대화 목록과 사용량(`conversationCount`, `conversationLimit`)을 조회합니다.
+- `POST /api/chat/v1/conversations/chat-requests`: `Idempotency-Key`와 함께 `{"conversationId":null,"text":"SF 작품 추천해 줘"}`를 보내 첫 메시지로 대화를 만듭니다. 후속 메시지는 응답의 대화 ID를 사용합니다. 대화는 회원당 최대 10개입니다.
+- `GET /api/chat/v1/conversations/{conversationId}`로 메시지를 조회하고 `PATCH`로 제목을 변경합니다. `DELETE`는 삭제하면 204, 답변 생성 중이면 409 `CHAT_REQUEST_IN_PROGRESS`를 반환합니다.
 
 대화 삭제는 메시지·요청·연결된 추천 결과와 채팅 멱등 기록을 정리하고, 페르소나·취향·시청 기록·사용량은 유지합니다. 접수/worker 저장과 같은 actor 잠금으로 직렬화합니다. 마이페이지 API는 회원만 사용하며 기존 JWT 규칙을 따릅니다. 이용 OTT의 기준은 `chat.user_ott_providers`이고, 변경은 이후 접수된 추천에 적용됩니다. 이미 접수된 요청의 snapshot은 바꾸지 않습니다. 추가 환경변수나 DB migration은 없습니다.
 

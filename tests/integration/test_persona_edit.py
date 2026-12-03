@@ -17,13 +17,13 @@ def test_rename_preserves_preferences_and_history_without_providers(flow, name):
     client, headers, *_ = flow
     persona = create_custom(flow)
     chat = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "hello"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "hello"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in chat.text
-    conversation = client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers).json()["data"]
-    cid = conversation["conversation"]["conversationId"]
+    conversation = client.get("/api/chat/v1/conversations", headers=headers).json()["data"]
+    cid = conversation["items"][0]["conversationId"]
     history = client.get(f"/api/chat/v1/conversations/{cid}/messages", headers=headers).json()["data"]
     before = client.get("/api/chat/v1/personas", headers=headers).json()["data"]["customPersona"]
     original = app.state.provider_transport

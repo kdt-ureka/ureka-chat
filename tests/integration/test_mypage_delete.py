@@ -9,7 +9,7 @@ import pytest
 
 from app.adapters.auth import Actor
 from app.main import app
-from app.schemas.chat import ChatInput
+from app.schemas.chat import ConversationChatInput
 from app.services.chat import accept_chat
 from tests.integration.test_persona_api import GENRES
 
@@ -26,10 +26,17 @@ def create(client, headers):
     return response.json()["data"]["persona"]["personaId"]
 
 
-def accept(headers, persona, key=None):
+def accept(headers, key=None, conversation=None):
     claims = jwt.decode(headers["Authorization"].split()[1], options={"verify_signature": False})
     actor = Actor(claims["actor_id"], "MEMBER", claims["sub"], None)
-    return asyncio.run(accept_chat(actor, persona, ChatInput(text="추천"), key or str(uuid4()), app=app))[0]
+    return asyncio.run(
+        accept_chat(
+            actor,
+            ConversationChatInput(conversationId=conversation, text="추천"),
+            key or str(uuid4()),
+            app=app,
+        )
+    )[0]
 
 
 def catalog():
@@ -80,7 +87,7 @@ def test_mypage_member_only(api, path, method):
 
 def test_patch_ott_and_next_snapshot(api):
     client, headers, _, url = api
-    persona = create(client, headers)
+    create(client, headers)
     catalog()
     r = client.patch(f"{BASE}/users/me/preferences", headers=headers, json={"ottProviderIds": [OTT]})
     assert r.status_code == 200
@@ -94,7 +101,7 @@ def test_patch_ott_and_next_snapshot(api):
         client.get(f"{BASE}/personas", headers=headers).json()["data"]["customPersona"]["preferences"]
         == expected
     )
-    accept(headers, persona)
+    accept(headers)
     with psycopg.connect(url) as conn:
         snap = conn.execute("SELECT input_snapshot FROM chat.chat_requests").fetchone()[0]
         assert snap["selectedOttProviderIds"] == [OTT]
@@ -154,8 +161,8 @@ def test_delete_busy_and_completed_conversation(api):
     client, headers, _, url = api
     persona = create(client, headers)
     key = str(uuid4())
-    accept(headers, persona, key)
-    path = f"{BASE}/personas/{persona}/conversation"
+    conversation = accept(headers, key)["conversationId"]
+    path = f"{BASE}/conversations/{conversation}"
     r = client.delete(path, headers=headers)
     assert r.status_code == 409
     assert r.json()["error"]["message"] == "답변 생성 후 다시 시도해 주세요"
@@ -166,35 +173,40 @@ def test_delete_busy_and_completed_conversation(api):
         before = conn.execute("SELECT used_count FROM chat.daily_message_usage").fetchone()[0]
     r = client.delete(path, headers=headers)
     assert r.status_code == 204 and r.content == b""
-    assert client.get(path, headers=headers).json()["data"]["conversation"] is None
-    assert client.delete(path, headers=headers).status_code == 204
+    assert client.get(path, headers=headers).status_code == 404
+    assert client.delete(path, headers=headers).status_code == 404
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM chat.messages").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM chat.chat_requests").fetchone()[0] == 0
         assert (
             conn.execute(
-                "SELECT count(*) FROM chat.idempotency_keys WHERE scope_persona_id=%s AND endpoint_key LIKE 'POST /personas/%%/chat-requests'",
-                (persona,),
+                "SELECT count(*) FROM chat.idempotency_keys WHERE scope_conversation_id=%s AND status='INVALIDATED'",
+                (conversation,),
             ).fetchone()[0]
-            == 0
+            == 1
         )
         assert conn.execute("SELECT used_count FROM chat.daily_message_usage").fetchone()[0] == before
     assert (
         client.get(f"{BASE}/personas", headers=headers).json()["data"]["customPersona"]["personaId"]
         == persona
     )
-    # Reuse the deleted chat key: no replay of a deleted request.
-    assert accept(headers, persona, key)["chatRequestId"]
+    replay = client.post(
+        f"{BASE}/conversations/chat-requests",
+        headers={**headers, "Idempotency-Key": key},
+        json={"conversationId": None, "text": "추천"},
+    )
+    assert replay.status_code == 404
 
 
 def test_delete_auth_and_foreign(api):
     client, headers, token, _ = api
-    persona = create(client, headers)
-    path = f"{BASE}/personas/{persona}/conversation"
+    create(client, headers)
+    conversation = accept(headers)["conversationId"]
+    path = f"{BASE}/conversations/{conversation}"
     assert client.delete(path).status_code == 401
     other = {"Authorization": "Bearer " + token(actor_id=str(uuid4()), sub=str(uuid4()))}
     assert client.delete(path, headers=other).status_code == 404
-    assert client.delete(f"{BASE}/personas/{uuid4()}/conversation", headers=headers).status_code == 404
+    assert client.delete(f"{BASE}/conversations/{uuid4()}", headers=headers).status_code == 404
 
 
 def test_preferences_single_source_and_member_isolation(api):
@@ -232,31 +244,37 @@ def test_delete_accept_race_is_serialized(api):
     from threading import Barrier
 
     client, headers, _, url = api
-    persona = create(client, headers)
+    create(client, headers)
+    conversation = accept(headers)["conversationId"]
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.chat_requests SET status='FAILED',error_code='AI_TIMEOUT',error_message='timeout',completed_at=CURRENT_TIMESTAMP"
+        )
     gate = Barrier(2)
 
     def submit():
         gate.wait(timeout=5)
-        return accept(headers, persona)
+        from app.errors import DomainError
+
+        try:
+            return accept(headers, conversation=conversation)
+        except DomainError as error:
+            assert error.status == 404
+            return None
 
     def delete():
         gate.wait(timeout=5)
-        return client.delete(f"{BASE}/personas/{persona}/conversation", headers=headers)
+        return client.delete(f"{BASE}/conversations/{conversation}", headers=headers)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         job, removal = pool.submit(submit), pool.submit(delete)
         accepted, deleted = job.result(timeout=10), removal.result(timeout=10)
-    assert deleted.status_code in (204, 409)
+    assert deleted.status_code == (409 if accepted else 204)
     with psycopg.connect(url) as conn:
-        assert (
-            conn.execute(
-                "SELECT count(*) FROM chat.chat_requests WHERE chat_request_id=%s",
-                (accepted["chatRequestId"],),
-            ).fetchone()[0]
-            == 1
+        assert conn.execute("SELECT count(*) FROM chat.conversations").fetchone()[0] == int(bool(accepted))
+        assert conn.execute("SELECT used_count FROM chat.daily_message_usage").fetchone()[0] == (
+            2 if accepted else 1
         )
-        assert conn.execute("SELECT count(*) FROM chat.conversations").fetchone()[0] == 1
-        assert conn.execute("SELECT used_count FROM chat.daily_message_usage").fetchone()[0] == 1
 
 
 def test_delete_completed_worker_result(api):
@@ -273,12 +291,12 @@ def test_delete_completed_worker_result(api):
         return original.handle_request(request)
 
     app.state.provider_transport = httpx.MockTransport(provider)
-    accept(headers, persona)
+    conversation = accept(headers)["conversationId"]
     assert asyncio.run(worker.run_once(app))
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT status FROM chat.chat_requests").fetchone()[0] == "COMPLETED"
         assert conn.execute("SELECT count(*) FROM chat.recommendation_runs").fetchone()[0] == 1
-    assert client.delete(f"{BASE}/personas/{persona}/conversation", headers=headers).status_code == 204
+    assert client.delete(f"{BASE}/conversations/{conversation}", headers=headers).status_code == 204
     assert not asyncio.run(worker.run_once(app))
     with psycopg.connect(url) as conn:
         for table in (

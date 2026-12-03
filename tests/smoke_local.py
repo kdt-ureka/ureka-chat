@@ -45,8 +45,8 @@ def main():
         accepted = None
         with client.stream(
             "POST",
-            f"/api/chat/v1/personas/{persona['personaId']}/chat-requests",
-            json={"text": "로컬 추천"},
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": None, "text": "로컬 추천"},
             headers={"Idempotency-Key": str(uuid4())},
         ) as response:
             response.raise_for_status()
@@ -79,8 +79,8 @@ def main():
             accepted = None
             with client.stream(
                 "POST",
-                f"/api/chat/v1/personas/{persona['personaId']}/chat-requests",
-                json={"text": "disconnect-fixture"},
+                "/api/chat/v1/conversations/chat-requests",
+                json={"conversationId": None, "text": "disconnect-fixture"},
                 headers={"Idempotency-Key": str(uuid4())},
             ) as stream:
                 stream.raise_for_status()

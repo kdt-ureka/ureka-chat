@@ -121,17 +121,20 @@ class Conversation(PublicModel):
     conversationId: str
     personaId: str
     personaType: Literal["SYSTEM", "CUSTOM"]
+    title: str
     lastMessageAt: datetime | None
     updatedAt: datetime
 
 
 class ConversationData(PublicModel):
-    conversation: Conversation | None
+    conversation: Conversation
 
 
 class ConversationList(PublicModel):
     items: list[Conversation]
     nextCursor: str | None
+    conversationCount: int
+    conversationLimit: int
 
 
 class Message(PublicModel):
@@ -150,6 +153,7 @@ class MessageList(PublicModel):
 
 class ChatReference(PublicModel):
     chatRequestId: str
+    conversationId: str
     status: Literal["PROCESSING", "COMPLETED", "FAILED"]
 
 
@@ -158,7 +162,6 @@ class ChatReferenceData(PublicModel):
 
 
 class ChatState(ChatReference):
-    conversationId: str
     quotaCharged: bool
     userMessageId: str
     assistantMessage: Message | None

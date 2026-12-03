@@ -138,10 +138,10 @@ def test_genre_recommendation(flow):
 
 def test_custom_sse_and_state_recovery(flow):
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "추천해줘"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "추천해줘"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 200, "AC-T15-PROTECTED"
@@ -160,10 +160,10 @@ def test_custom_sse_and_state_recovery(flow):
 
 def test_empty_chat_not_charged(flow):
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "  "},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "  "},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 400, "AC-T05-CHATINPUT"
@@ -172,11 +172,11 @@ def test_empty_chat_not_charged(flow):
 
 def test_provider_failure_keeps_charge(flow):
     client, headers, _, _, result, _ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     result.pop("recommendations")
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "추천해줘"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "추천해줘"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 200, "AC-T22-PROTECTED"
@@ -189,12 +189,12 @@ def test_provider_failure_keeps_charge(flow):
 
 def test_general_conversation_no_recommendation(flow):
     client, headers, _, _, result, _ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     result["recommendations"] = None
     result["responseType"] = "CHAT"
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "안녕"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "안녕"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 200, "AC-T19-PROTECTED"
@@ -249,9 +249,9 @@ def test_preference_edit_preserves_conversation(flow):
     assert response.status_code == 200, "AC-T09-PROTECTED"
     assert response.json()["data"]["persona"]["personaId"] == persona
     assert response.json()["data"]["persona"]["preferences"]["genreIds"] == GENRES[::-1], "AC-T09-PREFERENCES"
-    response = client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers)
+    response = client.get("/api/chat/v1/conversations", headers=headers)
     assert response.status_code == 200, "AC-T14-PROTECTED"
-    assert response.json()["data"]["conversation"] is None
+    assert response.json()["data"]["items"] == []
 
 
 def test_partial_missing_and_zero(flow):
@@ -295,7 +295,7 @@ def test_raw_history_is_not_sent_and_conversation_survives_edit(flow):
     conversation = str(uuid4())
     with psycopg.connect(url) as conn:
         conn.execute(
-            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id) VALUES (%s,%s,%s)",
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,title) VALUES (%s,%s,%s,'test')",
             (conversation, actor, persona),
         )
         for index in range(24):
@@ -304,8 +304,8 @@ def test_raw_history_is_not_sent_and_conversation_survives_edit(flow):
                 (uuid4(), conversation, index + 1, str(index)),
             )
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "current"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": conversation, "text": "current"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text
@@ -319,7 +319,7 @@ def test_raw_history_is_not_sent_and_conversation_survives_edit(flow):
     )
     assert edited.status_code == 200
     assert (
-        client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers).json()["data"][
+        client.get(f"/api/chat/v1/conversations/{conversation}", headers=headers).json()["data"][
             "conversation"
         ]["conversationId"]
         == conversation
@@ -374,7 +374,7 @@ def test_guest_expiry_cleanup(flow):
 
 def test_recovered_lease_does_not_recall_provider(api):
     from app.adapters.auth import actor_from_token
-    from app.schemas.chat import ChatInput
+    from app.schemas.chat import ConversationChatInput
     from app.services.chat import accept_chat
     from app.worker import run_once
 
@@ -384,9 +384,11 @@ def test_recovered_lease_does_not_recall_provider(api):
         json={"genreIds": GENRES},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
-    persona = response.json()["data"]["persona"]["personaId"]
+    response.json()["data"]["persona"]["personaId"]
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
-    accepted, _ = asyncio.run(accept_chat(actor, persona, ChatInput(text="test"), str(uuid4())))
+    accepted, _ = asyncio.run(
+        accept_chat(actor, ConversationChatInput(conversationId=None, text="test"), str(uuid4()))
+    )
     with psycopg.connect(url) as conn:
         conn.execute(
             "UPDATE chat.chat_requests SET lease_owner='old',lease_until=CURRENT_TIMESTAMP-interval '1 second' WHERE chat_request_id=%s",
@@ -412,16 +414,16 @@ def test_safe_metrics(flow):
 
 def test_history_pagination_and_ownership(flow):
     client, headers, token, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "history"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "history"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text
-    conversation = client.get(f"/api/chat/v1/personas/{persona}/conversation", headers=headers).json()[
-        "data"
-    ]["conversation"]["conversationId"]
+    conversation = client.get("/api/chat/v1/conversations", headers=headers).json()["data"]["items"][0][
+        "conversationId"
+    ]
     response = client.get(f"/api/chat/v1/conversations/{conversation}/messages?limit=1", headers=headers)
     assert response.status_code == 200, "AC-T14-HISTORY"
     page = response.json()["data"]
@@ -455,18 +457,18 @@ def test_cleanup_while_worker_waits(api):
     import jwt
 
     from app.adapters.auth import actor_from_token
-    from app.schemas.chat import ChatInput
+    from app.schemas.chat import ConversationChatInput
     from app.services.chat import accept_chat
     from app.worker import run_once
 
     client, headers, token, url = api
-    persona = client.post(
+    client.post(
         "/api/chat/v1/personas",
         json={"genreIds": GENRES},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     ).json()["data"]["persona"]["personaId"]
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
-    asyncio.run(accept_chat(actor, persona, ChatInput(text="pending"), str(uuid4())))
+    asyncio.run(accept_chat(actor, ConversationChatInput(conversationId=None, text="pending"), str(uuid4())))
     entered, released = threading.Event(), threading.Event()
     original = app.state.provider_transport
 
@@ -560,15 +562,15 @@ def test_kst_midnight_uses_distinct_date(flow):
 
 def test_key_payload_conflict_chat(flow):
     client, headers, *_ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     headers = {**headers, "Idempotency-Key": str(uuid4())}
-    path = f"/api/chat/v1/personas/{persona}/chat-requests"
-    response = client.post(path, json={"text": "first"}, headers=headers)
+    path = "/api/chat/v1/conversations/chat-requests"
+    response = client.post(path, json={"conversationId": None, "text": "first"}, headers=headers)
     assert "event: done" in response.text
-    replay = client.post(path, json={"text": "first"}, headers=headers)
+    replay = client.post(path, json={"conversationId": None, "text": "first"}, headers=headers)
     assert replay.status_code == 200, "AC-T13-REPLAY"
     assert replay.json()["data"]["chatRequest"]["status"] == "COMPLETED"
-    conflict = client.post(path, json={"text": "different"}, headers=headers)
+    conflict = client.post(path, json={"conversationId": None, "text": "different"}, headers=headers)
     assert conflict.status_code == 409, "AC-T13-PROTECTED"
     assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
 
@@ -588,17 +590,17 @@ def test_documented_api_paths(flow):
     response = client.get("/api/chat/v1/conversations", headers=headers)
     assert response.status_code == 200, "AC-T29-PROTECTED"
     paths = client.get("/openapi.json").json()["paths"]
-    assert "/api/chat/v1/personas/{persona_id}/chat-requests" in paths
+    assert "/api/chat/v1/conversations/chat-requests" in paths
     assert "/api/chat/v1/users/me/activity" in paths
 
 
 def test_zero_recommendation_is_a_result(flow):
     client, headers, _, _, result, _ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     result["recommendations"] = []
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "zero"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "zero"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: result" in response.text, "AC-T19-ZERO"
@@ -607,15 +609,19 @@ def test_zero_recommendation_is_a_result(flow):
 
 def test_text_length_boundary(flow):
     client, headers, *_ = flow
-    persona = create_custom(flow)
-    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    create_custom(flow)
+    path = "/api/chat/v1/conversations/chat-requests"
     response = client.post(
-        path, json={"text": "가" * 2000}, headers={**headers, "Idempotency-Key": str(uuid4())}
+        path,
+        json={"conversationId": None, "text": "가" * 2000},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 200, "AC-T15-LENGTH"
     assert "event: done" in response.text
     response = client.post(
-        path, json={"text": "가" * 2001}, headers={**headers, "Idempotency-Key": str(uuid4())}
+        path,
+        json={"conversationId": None, "text": "가" * 2001},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 400
 
@@ -630,11 +636,11 @@ def test_recent_conversation_order(flow):
     newer = "ffffffff-ffff-7fff-8fff-ffffffffffff"
     with psycopg.connect(url) as conn:
         conn.execute(
-            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,updated_at) VALUES (%s,%s,%s,CURRENT_TIMESTAMP)",
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,title,updated_at) VALUES (%s,%s,%s,'test',CURRENT_TIMESTAMP)",
             (old, actor, persona),
         )
         conn.execute(
-            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,updated_at) VALUES (%s,%s,%s,CURRENT_TIMESTAMP-interval '1 day')",
+            "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,title,updated_at) VALUES (%s,%s,%s,'test',CURRENT_TIMESTAMP-interval '1 day')",
             (newer, actor, SYSTEM),
         )
     response = client.get("/api/chat/v1/conversations?limit=1", headers=headers)
@@ -647,9 +653,11 @@ def test_recent_conversation_order(flow):
 
 def send_chat(flow, persona, query):
     client, headers, *_ = flow
+    existing = client.get("/api/chat/v1/conversations", headers=headers).json()["data"]["items"]
+    conversation = next((item["conversationId"] for item in existing if item["personaId"] == persona), None)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": query},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": conversation, "text": query},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]

@@ -24,6 +24,8 @@ async def begin_key(
     key: str | None,
     body: JsonObject,
     persona: str | None = None,
+    *,
+    replay_processing: bool = False,
 ) -> tuple[str, RowMapping | None]:
     try:
         UUID(key)
@@ -57,7 +59,7 @@ async def begin_key(
     if existing:
         if existing["request_hash"] != params["hash"]:
             raise DomainError(409, "COMMON_IDEMPOTENCY_CONFLICT", "요청 내용이 다릅니다")
-        if existing["status"] in {"COMPLETED", "FAILED"}:
+        if existing["status"] in {"COMPLETED", "FAILED"} or replay_processing:
             return str(existing["idempotency_id"]), existing
         raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변을 생성 중입니다")
     identity = new_id()
