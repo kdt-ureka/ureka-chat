@@ -104,6 +104,13 @@ def test_custom_chat_automatically_excludes_previous(flow):
             if line.startswith("data: ")
         )
     assert calls[-1]["excludedContentIds"] == [CONTENT], "DOC-PREVIOUS"
+    fresh = client.post(
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "new conversation"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in fresh.text
+    assert calls[-1]["excludedContentIds"] == [], "CONVERSATION-RECOMMENDATION-ISOLATION"
 
 
 def test_completed_genre_replay_ignores_catalog_outage(flow):

@@ -36,9 +36,10 @@ async def snapshot(
     previous_valid = await conn.scalar(
         text(
             "SELECT run_id FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
+            "AND (CAST(:conversation AS uuid) IS NULL OR conversation_id=CAST(:conversation AS uuid)) "
             "AND status='COMPLETED' AND result_count>0 ORDER BY completed_at DESC,run_id DESC LIMIT 1"
         ),
-        {"actor": actor.actor_id, "persona": persona["persona_id"]},
+        {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
     )
     if previous_valid:
         excluded = [
