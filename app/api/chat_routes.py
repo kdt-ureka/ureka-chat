@@ -91,7 +91,14 @@ async def watch(
 ) -> JSONResponse:
     return envelope(
         request,
-        await watch_click(request.app, actor, str(content_id), str(body.ottProviderId), str(idempotency_key)),
+        await watch_click(
+            request.app,
+            actor,
+            str(content_id),
+            str(body.ottProviderId),
+            str(idempotency_key),
+            recommendation_run=str(body.recommendationRunId) if body.recommendationRunId else None,
+        ),
         201,
     )
 

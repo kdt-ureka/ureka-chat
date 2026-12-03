@@ -4,6 +4,7 @@ import threading
 from uuid import uuid4
 
 import httpx
+import jwt
 import psycopg
 import pytest
 
@@ -923,3 +924,139 @@ def test_worker_notice_context_respects_send_flag(flow, notice_flag):
     notice_flag.chat_recommend_notice_context_enabled = False
     send_chat(flow, persona, "응")
     assert "previousConditionNoticeCode" not in calls[-1], signature
+
+
+def test_recommendation_watch_claim_requires_owned_completed_item_and_valid_link(flow):
+    client, headers, token, url, *_ = flow
+    claims = jwt.decode(token(), options={"verify_signature": False})
+    other = token(sub=str(uuid4()), actor_id=str(uuid4()))
+    guest_id = str(uuid4())
+    guest = token(kind="GUEST", sub=guest_id, actor_id=guest_id)
+    internal = {"X-Internal-Token": "local-test-token"}
+    actor = claims["actor_id"]
+    path = f"/api/chat/v1/contents/{CONTENT}/watch-clicks"
+    eligibility_path = f"/internal/v1/actors/{actor}/contents/{CONTENT}/rating-eligibility"
+
+    def watch(body, auth=headers, key=None, target=path):
+        return client.post(target, json=body, headers={**auth, "Idempotency-Key": key or str(uuid4())})
+
+    generic = {"ottProviderId": OTT}
+    legacy_key = str(uuid4())
+    original = watch(generic, key=legacy_key)
+    assert original.status_code == 201
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+
+    recommendation = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert recommendation.status_code == 201, recommendation.text
+    run = recommendation.json()["data"]["recommendation"]["recommendationId"]
+    sourced = {**generic, "recommendationRunId": run}
+    assert watch(sourced, key=legacy_key).status_code == 409
+    assert watch({**sourced, "recommendationRunId": None}).status_code == 400
+    assert watch(sourced, {"Authorization": f"Bearer {guest}"}).status_code == 403
+    for rejected in (
+        watch(sourced, {"Authorization": f"Bearer {other}"}),
+        watch(sourced, target=f"/api/chat/v1/contents/{uuid4()}/watch-clicks"),
+        watch({**sourced, "recommendationRunId": str(uuid4())}),
+    ):
+        assert rejected.status_code == 404
+        assert rejected.json()["error"]["code"] == "CHAT_RECOMMENDATION_NOT_FOUND"
+    assert watch({**sourced, "ottProviderId": str(uuid4())}).status_code == 503
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM chat.watch_click_summaries WHERE actor_id=%s", (actor,)
+        ).fetchone() == (1,)
+
+    key = str(uuid4())
+    accepted = watch(sourced, key=key)
+    assert accepted.status_code == 201, accepted.text
+    assert watch(sourced, key=key).json()["data"] == accepted.json()["data"]
+    assert watch(generic, key=legacy_key).json()["data"] == original.json()["data"]
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": True}
+    with psycopg.connect(url) as conn:
+        proof = conn.execute(
+            "SELECT first_clicked_at FROM chat.recommendation_watch_clicks WHERE actor_id=%s", (actor,)
+        ).fetchone()
+    assert watch(sourced).status_code == 201
+    assert watch(generic).status_code == 201
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT first_clicked_at FROM chat.recommendation_watch_clicks WHERE actor_id=%s", (actor,)
+        ).fetchall() == [proof]
+        conn.execute("DELETE FROM chat.recommendation_runs WHERE run_id=%s", (run,))
+    assert watch(sourced, key=key).status_code == 201
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": True}
+
+    cleanup = client.put(
+        f"/internal/v1/subject-cleanups/{uuid4()}",
+        json={"subjectKind": "MEMBER", "subjectId": claims["sub"], "actorId": actor},
+        headers=internal,
+    )
+    assert cleanup.status_code == 204
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+    assert client.get(f"/internal/v1/actors/{actor}/rating-eligible-contents", headers=internal).json() == {
+        "items": [],
+        "nextCursor": None,
+    }
+
+
+def test_rating_candidate_cursor_uses_timestamp_uuid_and_member_scope(api):
+    client, headers, token, url = api
+    actor = jwt.decode(token(), options={"verify_signature": False})["actor_id"]
+    assert client.get("/api/chat/v1/personas", headers=headers).status_code == 200
+    other = str(uuid4())
+    guest = str(uuid4())
+    internal = {"X-Internal-Token": "local-test-token"}
+    path = f"/internal/v1/actors/{actor}/rating-eligible-contents"
+    ids = sorted(str(uuid4()) for _ in range(22))
+    recent = ids[-1]
+    with psycopg.connect(url) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO chat.participants(actor_id, kind, expires_at) VALUES (%s, 'GUEST', now() + interval '1 day')",
+            (guest,),
+        )
+        cursor.executemany(
+            "INSERT INTO chat.recommendation_watch_clicks(actor_id, content_id, first_clicked_at) "
+            "VALUES (%s, %s, %s)",
+            [(actor, content_id, "2026-01-01T00:00:00Z") for content_id in ids[:-1]]
+            + [(actor, recent, "2026-01-02T00:00:00Z"), (guest, recent, "2026-01-02T00:00:00Z")],
+        )
+    assert client.get(path).status_code == 401
+    assert client.get(f"/internal/v1/actors/{actor}/contents/{recent}/rating-eligibility").status_code == 401
+    assert (
+        client.get(
+            f"/internal/v1/actors/invalid/contents/{recent}/rating-eligibility", headers=internal
+        ).status_code
+        == 400
+    )
+    assert client.get(
+        f"/internal/v1/actors/{guest}/contents/{recent}/rating-eligibility", headers=internal
+    ).json() == {"eligible": False}
+    first = client.get(path, headers=internal).json()
+    assert [item["contentId"] for item in first["items"]] == [recent, *ids[:19]]
+    cursor = first["nextCursor"]
+    assert cursor and "=" not in cursor
+    for malformed in ("", cursor + "=", "not+a+cursor"):
+        response = client.get(path, headers=internal, params={"cursor": malformed})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+    assert (
+        client.get(
+            f"/internal/v1/actors/{other}/rating-eligible-contents",
+            headers=internal,
+            params={"cursor": cursor},
+        ).status_code
+        == 400
+    )
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "DELETE FROM chat.recommendation_watch_clicks WHERE actor_id=%s AND content_id=%s",
+            (actor, ids[18]),
+        )
+    second = client.get(path, headers=internal, params={"cursor": cursor}).json()
+    assert [item["contentId"] for item in second["items"]] == ids[19:21]
+    assert second["nextCursor"] is None
