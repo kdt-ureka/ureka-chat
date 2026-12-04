@@ -28,8 +28,6 @@ class ProviderInput(TypedDict):
 class InputSnapshot(TypedDict):
     screenConditions: NotRequired[JsonObject]
     finalOverrides: NotRequired[JsonObject]
-    previousConditionNoticeCode: NotRequired[str]
-    previousChangeNotApplied: NotRequired[bool]
     previousInterpretation: NotRequired[JsonObject | None]
     previousConditionNoticeCode: NotRequired[str]
     previousChangeNotApplied: NotRequired[Literal[True]]

@@ -178,4 +178,6 @@ async def publish_forever(queue: Queue) -> None:
                 continue
         except (SQLAlchemyError, OSError):
             logger.warning("SQS outbox transaction failed")
+        except Exception as exc:
+            logger.error("Unexpected SQS outbox publisher failure (%s)", type(exc).__name__)
         await asyncio.sleep(0.1)
