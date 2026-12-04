@@ -176,7 +176,7 @@ def test_upgrade_preserves_existing_conversation(conversation_api):
     path = f"{BASE}/{item['conversationId']}"
     before = client.get(path + "/messages", headers=headers).json()["data"]
     config = Config("alembic.ini")
-    command.downgrade(config, "0004_rating_eligibility")
+    command.downgrade(config, "0005_chat_outbox")
     command.upgrade(config, "head")
     assert current(client, headers)["items"] == [item], "CONVERSATION-MIGRATION-PRESERVATION"
     assert client.get(path + "/messages", headers=headers).json()["data"] == before

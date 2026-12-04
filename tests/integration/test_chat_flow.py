@@ -715,6 +715,65 @@ def test_condition_notice_followup_restores_context(flow):
     )
 
 
+@pytest.mark.parametrize(
+    ("code", "filters", "text"),
+    [
+        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode"}, "회차 조건을 빼고"),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"]}, "비슷한 작품을 찾는 조건을 빼고"),
+    ],
+)
+def test_updated_notice_text_is_streamed_and_stored(flow, code, filters, text):
+    _, _, _, _, result, _ = flow
+    persona = create_custom(flow)
+    result["contractResponse"] = condition_notice(code, filters=filters)
+    response, state = send_chat(flow, persona, "추천해 줘")
+    assert text in response.text
+    assert text in state["assistantMessage"]["text"]
+
+
+def test_notice_code_requires_latest_matching_response(flow, monkeypatch):
+    from app.config import get_settings
+
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    result["contractResponse"] = condition_notice()
+    send_chat(flow, persona, "작품 빼줘")
+    send_chat(flow, persona, "다시 추천해 줘")
+    assert "previousConditionNoticeCode" not in calls[-1]
+    monkeypatch.setattr(get_settings(), "chat_recommend_notice_context_enabled", True)
+    result["contractResponse"] = rag_response(kind="OUT_OF_SCOPE")
+    send_chat(flow, persona, "날씨")
+    assert calls[-1]["previousConditionNoticeCode"] == "EXCLUDE_TITLE_UNSUPPORTED"
+    result["contractResponse"] = rag_response()
+    send_chat(flow, persona, "다시 추천해 줘")
+    assert "previousConditionNoticeCode" not in calls[-1]
+
+
+def test_unapplied_notice_preserves_state_and_requires_flag(flow, monkeypatch):
+    from app.config import get_settings
+
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    valid = condition_notice()
+    result["contractResponse"] = valid
+    send_chat(flow, persona, "작품 빼줘")
+    result["contractResponse"] = {**valid, "messageCode": "CONDITION_LIMIT_EXCEEDED"}
+    response, state = send_chat(flow, persona, "조건을 더해줘")
+    assert "event: done" in response.text
+    assert "이번 요청을 적용하지 못했어요" in state["assistantMessage"]["text"]
+    result["contractResponse"] = {**valid, "messageCode": "CONDITION_TARGET_UNSPECIFIED"}
+    _, state = send_chat(flow, persona, "응")
+    assert state["status"] == "FAILED"
+    assert "previousChangeNotApplied" not in calls[-1]
+    monkeypatch.setattr(get_settings(), "chat_recommend_notice_context_enabled", True)
+    _, state = send_chat(flow, persona, "응")
+    assert state["status"] == "COMPLETED"
+    assert calls[-1]["previousChangeNotApplied"] is True
+    assert calls[-1]["previousInterpretation"] == valid["interpretation"]
+    assert "previousConditionNoticeCode" not in calls[-1]
+    assert "구체적으로 알려 주세요" in state["assistantMessage"]["text"]
+
+
 @pytest.mark.parametrize("genre_count", [0, 2])
 def test_final_genre_override_rejected_before_charge(flow, genre_count):
     client, headers, _, _, _, calls = flow

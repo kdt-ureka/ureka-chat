@@ -6,8 +6,8 @@ import unicodedata
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0005_multi_conversations"
-down_revision = "0004_rating_eligibility"
+revision = "0006_multi_conversations"
+down_revision = "0005_chat_outbox"
 branch_labels = None
 depends_on = None
 

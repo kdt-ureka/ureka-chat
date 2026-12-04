@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.adapters.ai import remaining
 from app.adapters.auth import Actor
@@ -76,7 +77,16 @@ async def resolve_rag_result(
         conditions["genreIds"] = context["preferences"]["genreIds"]
     excluded = set(context["excludedContentIds"])
     confirmed_watched = None
-    if snapshot.get("finalOverrides", {}).get("excludeWatched") is True:
+    settings = get_settings()
+    overrides = snapshot.get("finalOverrides", {})
+    final_watch = overrides.get("excludeWatched", conditions.get("excludeWatched"))
+    split_watched = settings.recommend_watched_content_ids_enabled
+    lookup = (
+        (final_watch is True if genre else overrides.get("excludeWatched") is not False)
+        if split_watched
+        else overrides.get("excludeWatched") is True
+    )
+    if lookup:
         if actor is None:
             raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다")
         try:
@@ -84,8 +94,13 @@ async def resolve_rag_result(
                 confirmed_watched = await watched_content_ids(actor, limit=1001)
         except TimeoutError:
             raise DomainError(504, "AI_TIMEOUT", "") from None
-        excluded.update(confirmed_watched)
-    if len(excluded) > 1000:
+        except (SQLAlchemyError, OSError):
+            raise DomainError(
+                503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다"
+            ) from None
+        if not split_watched:
+            excluded.update(confirmed_watched)
+    if len(excluded | (confirmed_watched or set())) > 1000:
         raise DomainError(400, "COMMON_INVALID_INPUT", "제외 작품은 최대 1000개까지 전달할 수 있습니다")
     body = {
         "contractVersion": "recommend-rag-v1",
@@ -100,6 +115,8 @@ async def resolve_rag_result(
         "excludedContentIds": sorted(excluded),
         "targetCount": 3,
     }
+    if split_watched and confirmed_watched is not None:
+        body["watchedContentIds"] = sorted(confirmed_watched)
     if settings.chat_recommend_notice_context_enabled and not genre:
         notice_code = snapshot.get("previousConditionNoticeCode")
         if previous is not None and previous.get("intent") in {"recommend", "refine"}:
@@ -135,7 +152,12 @@ async def resolve_rag_result(
         if code == "CONDITION_TARGET_UNSPECIFIED" and not body.get("previousChangeNotApplied"):
             raise bad_response()
     effective = state["effectiveConditions"]
-    if response.responseType == "RECOMMEND" and effective.get("excludeWatched") and actor is not None:
+    if (
+        response.responseType == "RECOMMEND"
+        and effective.get("excludeWatched")
+        and actor is not None
+        and (not split_watched or lookup)
+    ):
         excluded.update(
             confirmed_watched if confirmed_watched is not None else await watched_content_ids(actor)
         )

@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.adapters.auth import Actor
 from app.config import get_settings
@@ -18,6 +20,7 @@ from app.services.cleanup import cleanup_subject
 from app.services.idempotency import finish_key
 from app.services.paid_calls import record_rejection
 from app.services.results import resolve_result, save_result
+from app.sqs import QUEUE_ERRORS, Queue, clean_outbox, decode, expire_requests
 from app.tracing import current_chat_request_id, current_request_id
 from app.types import WorkerJob
 
@@ -50,7 +53,7 @@ async def finish_failure(job: WorkerJob, code: str, message: str) -> None:
             )
 
 
-async def claim() -> WorkerJob | None:
+async def claim(identity: str | None = None) -> WorkerJob | None:
     owner = str(uuid4())
     async with database() as conn:
         row = (
@@ -59,8 +62,10 @@ async def claim() -> WorkerJob | None:
                     text(
                         "SELECT r.*,p.kind,p.user_id,p.expires_at FROM chat.chat_requests r JOIN chat.participants p USING(actor_id) "
                         "WHERE r.status='PROCESSING' AND (r.lease_owner IS NULL OR r.lease_until<=CURRENT_TIMESTAMP) "
+                        "AND (CAST(:id AS uuid) IS NULL OR r.chat_request_id=:id) "
                         "ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1"
-                    )
+                    ),
+                    {"id": identity},
                 )
             )
             .mappings()
@@ -96,10 +101,15 @@ async def run_once(app: FastAPI) -> bool:
     job = await claim()
     if not job:
         return False
+    await process_job(app, job)
+    return True
+
+
+async def process_job(app: FastAPI, job: WorkerJob) -> None:
     remaining = (job["deadline"] - datetime.now(timezone.utc)).total_seconds()
     if remaining <= 0 or job["recovered"]:
         await finish_failure(job, "AI_TIMEOUT", "답변 생성 시간이 초과되었습니다")
-        return True
+        return
     trace_token = current_request_id.set(job["snapshot"]["providerInput"]["requestId"])
     chat_trace_token = current_chat_request_id.set(job["id"])
     try:
@@ -188,7 +198,6 @@ async def run_once(app: FastAPI) -> bool:
     finally:
         current_chat_request_id.reset(chat_trace_token)
         current_request_id.reset(trace_token)
-    return True
 
 
 async def maintenance() -> None:
@@ -228,10 +237,80 @@ async def maintenance() -> None:
         await cleanup_subject(new_id(), "GUEST", str(guest))
 
 
+async def maintain_sqs() -> None:
+    await maintenance()
+    await expire_requests()
+    await clean_outbox()
+
+
+async def receive_once(app: FastAPI, queue: Queue) -> None:
+    message = await queue.receive()
+    if message is None:
+        return
+    try:
+        identity, enqueued = decode(message["Body"])
+    except (KeyError, TypeError, ValueError):
+        logging.getLogger(__name__).warning("Invalid SQS chat event")
+        return
+    async with database() as conn:
+        await conn.execute(
+            text(
+                "UPDATE chat.sqs_metrics SET received=received+1, redeliveries=redeliveries+:redelivered, "
+                "queue_wait_seconds=queue_wait_seconds+:wait"
+            ),
+            {
+                "redelivered": int(
+                    int(message.get("Attributes", {}).get("ApproximateReceiveCount", "1")) > 1
+                ),
+                "wait": max(0, (datetime.now(timezone.utc) - enqueued).total_seconds()),
+            },
+        )
+    async with database() as conn:
+        stale_or_duplicate = await conn.scalar(
+            text(
+                "SELECT status<>'PROCESSING' OR COALESCE(lease_until>clock_timestamp(),false) "
+                "FROM chat.chat_requests WHERE chat_request_id=:id"
+            ),
+            {"id": identity},
+        )
+    if stale_or_duplicate is False:
+        job = await claim(identity)
+        if job is None:
+            # A concurrent claimant may still be committing its lease.
+            return
+        await process_job(app, job)
+    await queue.delete(message["ReceiptHandle"])
+
+
+async def run_sqs(app: FastAPI) -> None:
+    queue = Queue(receiver=True)
+    await queue.check()
+
+    async def maintain() -> None:
+        while True:
+            try:
+                await maintain_sqs()
+            except (SQLAlchemyError, OSError):
+                logging.getLogger(__name__).warning("SQS worker maintenance failed")
+            await asyncio.sleep(get_settings().chat_worker_maintenance_interval_seconds)
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(maintain())
+        while True:
+            try:
+                await receive_once(app, queue)
+            except (*QUEUE_ERRORS, SQLAlchemyError):
+                logging.getLogger(__name__).warning("SQS chat delivery failed")
+                await asyncio.sleep(0.5)
+
+
 async def main() -> None:
     from app.main import app
 
     settings = get_settings()
+    if settings.chat_worker_mode == "sqs":
+        await run_sqs(app)
+        return
     clock = asyncio.get_running_loop().time
     next_maintenance = clock()
     while True:

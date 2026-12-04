@@ -212,6 +212,21 @@ UPDATE chat.paid_call_control SET paused = true WHERE singleton;
 docker compose run --build --rm test python -m pytest tests/integration/test_guest_genre_budget.py -q
 ```
 
+### SQS worker mode (EKS trial)
+
+DB polling remains the default. For the EKS trial, apply Alembic migrations before
+starting the API and worker with matching `CHAT_WORKER_MODE=sqs` and
+`CHAT_SQS_QUEUE_URL`. Use the standard AWS SDK credential chain and region
+configuration. Both processes verify queue access at startup. The API publishes
+from the transactional outbox, and the worker receives only queue-addressed jobs.
+The original request deadline also covers queue delay and publish retries.
+Use the [transition and rollback procedure](https://github.com/kdt-ureka/ureka-docs/pull/117)
+before switching either process. The authenticated metrics endpoint reports queue
+wait, redeliveries, publish failures, and unpublished outbox count and age.
+
+The separate `RECOMMEND_WATCHED_CONTENT_IDS_ENABLED` flag defaults to false. Enable it
+only after all target Recommend instances accept `watchedContentIds`.
+
 ### 조건 안내 후속 요청 검증
 
 Chat은 Recommend 안내 6종을 검증하고 저장합니다. 후속 필드 전송은
