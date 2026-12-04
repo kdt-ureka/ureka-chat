@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.adapters.auth import Actor
 from app.errors import invalid
 from app.repositories.preferences import active_ott_ids
+from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
@@ -55,45 +56,46 @@ async def snapshot(
         (
             await conn.execute(
                 text(
-                    "WITH history AS ("
-                    "SELECT m.payload->'executionVersions' AS versions, r.completed_at, "
-                    "r.chat_request_id AS identity FROM chat.chat_requests r JOIN chat.messages m "
-                    "ON m.message_id=r.assistant_message_id "
-                    "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED' "
-                    "AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid)) "
-                    "UNION ALL SELECT execution_versions,completed_at,run_id "
-                    "FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
-                    "AND status='COMPLETED' AND CAST(:conversation AS uuid) IS NULL), "
-                    "latest AS (SELECT * FROM history ORDER BY completed_at DESC,identity DESC LIMIT 1), "
-                    "restored AS (SELECT * FROM history WHERE versions->'interpretation' IS NOT NULL "
-                    "AND versions->>'responseType' IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE') "
-                    "AND COALESCE(versions->>'messageCode','') NOT IN "
-                    "('CONDITION_LIMIT_EXCEEDED','CONDITION_TARGET_UNSPECIFIED') "
-                    "ORDER BY completed_at DESC,identity DESC LIMIT 1) "
-                    "SELECT restored.versions->'interpretation' AS interpretation, "
-                    "latest.versions->>'messageCode' AS latest_code, "
-                    "latest.versions->>'responseType' AS latest_type, latest.identity=restored.identity AS same_row "
-                    "FROM latest LEFT JOIN restored ON true"
+                    """
+                WITH completed_chat AS (
+                    SELECT r.chat_request_id AS identity, r.completed_at,
+                           m.payload->'executionVersions'->'interpretation' AS interpretation,
+                           m.payload->'executionVersions'->>'responseType' AS response_type,
+                           m.payload->'executionVersions'->>'messageCode' AS message_code
+                    FROM chat.chat_requests r JOIN chat.messages m ON m.message_id=r.assistant_message_id
+                    WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.status='COMPLETED'
+                      AND (CAST(:conversation AS uuid) IS NULL OR r.conversation_id=CAST(:conversation AS uuid))
+                ), latest AS (
+                    SELECT identity, response_type, message_code FROM completed_chat
+                    WHERE CAST(:conversation AS uuid) IS NOT NULL
+                    ORDER BY completed_at DESC, identity DESC LIMIT 1
+                ), restored AS (
+                    SELECT identity, interpretation, message_code FROM (
+                        SELECT identity, completed_at, interpretation, message_code FROM completed_chat
+                        WHERE response_type IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE')
+                          AND message_code IS DISTINCT FROM 'CONDITION_LIMIT_EXCEEDED'
+                          AND message_code IS DISTINCT FROM 'CONDITION_TARGET_UNSPECIFIED'
+                        UNION ALL
+                        SELECT run_id, completed_at, execution_versions->'interpretation', NULL
+                        FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona
+                          AND status='COMPLETED' AND execution_versions->>'responseType' IN ('RECOMMEND','CLARIFY')
+                          AND CAST(:conversation AS uuid) IS NULL
+                    ) candidates WHERE interpretation IS NOT NULL
+                    ORDER BY completed_at DESC, identity DESC LIMIT 1
+                )
+                SELECT latest.identity AS latest_id, latest.response_type AS latest_type,
+                       latest.message_code AS latest_code, restored.identity AS restored_id,
+                       restored.interpretation, restored.message_code AS restored_code
+                FROM (SELECT 1) anchor LEFT JOIN latest ON TRUE LEFT JOIN restored ON TRUE
+                """
                 ),
                 {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
             )
         )
         .mappings()
-        .first()
+        .one_or_none()
     )
-    continuity: JsonObject = {}
-    if history and conversation is not None and history["latest_type"] == "CONDITION_NOTICE":
-        code = history["latest_code"]
-        if code in {"CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"}:
-            if (history["interpretation"] or {}).get("intent") in {"recommend", "refine"}:
-                continuity["previousChangeNotApplied"] = True
-        elif history["same_row"] and code in {
-            "REFERENCE_TITLE_UNSUPPORTED",
-            "EXCLUDE_TITLE_UNSUPPORTED",
-            "EPISODE_TARGET_UNSUPPORTED",
-            "TV_RUNTIME_UNSUPPORTED",
-        }:
-            continuity["previousConditionNoticeCode"] = code
+    previous_interpretation = history["interpretation"] if history else None
     saved_preferences = persona["definition"].get("preferences", {})
     preferences = {
         key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
@@ -103,12 +105,11 @@ async def snapshot(
     if "genreIds" in body:
         preferences = {**preferences, "genreIds": body["genreIds"]}
     conditions = deepcopy(body.get("conditions", {}))
-    return {
+    result: InputSnapshot = {
         "contextMessageIds": refs,
         "screenConditions": conditions,
         "finalOverrides": deepcopy(body.get("finalOverrides", {})),
-        "previousInterpretation": history["interpretation"] if history else None,
-        **continuity,
+        "previousInterpretation": previous_interpretation,
         "providerInput": {
             "requestId": request_id(),
             "personaType": persona["kind"].lower(),
@@ -121,3 +122,12 @@ async def snapshot(
             "targetCount": 3,
         },
     }
+    if history and history["latest_type"] == "CONDITION_NOTICE" and isinstance(previous_interpretation, dict):
+        latest_id, restored_id = history["latest_id"], history["restored_id"]
+        restored_code = history["restored_code"]
+        if history["latest_code"] in CHANGE_NOTICE_CODES:
+            if previous_interpretation.get("intent") in {"recommend", "refine"}:
+                result["previousChangeNotApplied"] = True
+        elif latest_id == restored_id and restored_code in UNSUPPORTED_NOTICE_CODES:
+            result["previousConditionNoticeCode"] = restored_code
+    return result

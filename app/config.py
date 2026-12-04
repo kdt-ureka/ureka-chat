@@ -25,6 +25,7 @@ class Settings(BaseSettings):
 
     guest_genre_daily_limit: int = Field(default=200, ge=1, le=2147483647)
 
+    chat_recommend_notice_context_enabled: bool = False
     service_name: str = "ureka-chat"
     chat_worker_mode: Literal["db", "sqs"] = "db"
     chat_sqs_queue_url: str = ""
@@ -39,8 +40,6 @@ class Settings(BaseSettings):
     internal_service_token: str = Field(default="", validation_alias="INTERNAL_SERVICE_TOKEN")
     recommend_completion_reserve_seconds: float | None = Field(default=None, gt=0, lt=15, allow_inf_nan=False)
     recommend_watched_content_ids_enabled: bool = False
-    recommend_previous_condition_notice_enabled: bool = False
-    recommend_previous_change_not_applied_enabled: bool = False
     recommend_base_url: str = "http://recommend:8080"
     content_base_url: str = "http://content:8080"
 

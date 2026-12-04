@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "0004_chat_outbox"
-down_revision = "0003_guest_budget"
+revision = "0005_chat_outbox"
+down_revision = "0004_rating_eligibility"
 branch_labels = None
 depends_on = None
 

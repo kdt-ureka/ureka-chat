@@ -4,7 +4,7 @@ import unicodedata
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, field_validator, model_validator
-from pydantic.json_schema import JsonSchemaValue
+from pydantic.json_schema import JsonSchemaValue, SkipJsonSchema
 from pydantic_core import CoreSchema
 
 
@@ -87,3 +87,12 @@ class GenreInput(BaseModel):
 class WatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ottProviderId: UUID
+
+    recommendationRunId: UUID | SkipJsonSchema[None] = None
+
+    @field_validator("recommendationRunId")
+    @classmethod
+    def validate_recommendation_run(cls, value: UUID | None) -> UUID:
+        if value is None:
+            raise ValueError("recommendationRunId must be a UUID when provided")
+        return value

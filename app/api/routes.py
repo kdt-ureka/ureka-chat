@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from app.adapters.auth import Actor, actor_from_token
 from app.config import get_settings
-from app.errors import DomainError
+from app.errors import DomainError, invalid
 from app.schemas.personas import OttEdit, PreferenceEdit, Preferences
 from app.schemas.responses import (
     ERROR_RESPONSES,
@@ -22,6 +22,7 @@ from app.schemas.responses import (
 from app.services.cleanup import cleanup_subject
 from app.services.mypage import activity, edit_otts, preferences
 from app.services.personas import create_persona, edit_preferences, list_personas
+from app.services.rating_eligibility import rating_candidates, rating_eligibility
 from app.services.usage import get_quota
 from app.types import JsonObject
 
@@ -89,6 +90,27 @@ async def internal_auth(x_internal_token: Annotated[str | None, Header()] = None
 async def cleanup(cleanup_request_id: UUID, body: Cleanup) -> Response:
     await cleanup_subject(str(cleanup_request_id), body.subjectKind, str(body.subjectId))
     return Response(status_code=204)
+
+
+def _rating_identifier(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise invalid() from None
+
+
+@internal.get(
+    "/actors/{actor_id}/contents/{content_id}/rating-eligibility", dependencies=[Depends(internal_auth)]
+)
+async def check_rating_eligibility(actor_id: str, content_id: str) -> dict[str, bool]:
+    return {
+        "eligible": await rating_eligibility(_rating_identifier(actor_id), _rating_identifier(content_id))
+    }
+
+
+@internal.get("/actors/{actor_id}/rating-eligible-contents", dependencies=[Depends(internal_auth)])
+async def list_rating_candidates(actor_id: str, cursor: str | None = None) -> JsonObject:
+    return await rating_candidates(_rating_identifier(actor_id), cursor)
 
 
 @router.get("/users/me/activity", response_model=Envelope[ActivityData])

@@ -260,15 +260,15 @@ def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count, split
             pytest.fail("RAG-EXCLUSION-CAP")
 
 
-def test_m5_uses_fixed_fallback_headline(setup):
+@pytest.mark.parametrize("legacy_evidence", [False, True])
+def test_m5_uses_fixed_fallback_headline(setup, legacy_evidence):
     app, _, snap, response = setup
     identity = str(uuid4())
+    pick = {"contentId": identity, "reason": "안전 대체 이유"}
+    if legacy_evidence:
+        pick["evidence"] = ["overview"]
     response.clear()
-    response.update(
-        rag_response(
-            [{"contentId": identity, "reason": "안전 대체 이유", "evidence": ["overview"]}], generated=False
-        )
-    )
+    response.update(rag_response([pick], generated=False))
 
     def provider(request):
         return httpx.Response(
@@ -279,7 +279,10 @@ def test_m5_uses_fixed_fallback_headline(setup):
         )
 
     app.state.provider_transport = httpx.MockTransport(provider)
-    result, _ = asyncio.run(resolve_result(app, snap))
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert cards and cards[0]["reason"] == pick["reason"]
+    assert "evidence" not in cards[0]
+    assert result["recommendations"] == [{"contentId": identity, "reason": pick["reason"]}]
     assert result["replyText"].startswith("요청 조건에 가까운 작품이에요."), "RAG-M5-HEADLINE"
     assert result["aiGenerated"] is False
 
@@ -303,6 +306,9 @@ def test_execution_stage_allowlist(setup, stage):
         ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "excludeTitles": ["다른 작품"]}, {}),
         ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}, {}),
         ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode", "referenceTitles": ["작품"]}, {}),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"], "media": "tv", "runtimeMin": 0}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"referenceTitles": ["작품"], "media": "tv", "runtimeMin": 0}, {}),
+        ("TV_RUNTIME_UNSUPPORTED", {"excludeTitles": ["작품"], "media": "tv"}, {"maxRuntimeMinutes": 60}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 0}, {}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMax": 90}, {}),
         ("TV_RUNTIME_UNSUPPORTED", {"media": "tv"}, {"minRuntimeMinutes": 30}),
@@ -317,9 +323,7 @@ def test_condition_notice_contract(setup, code, filters, effective):
     assert cards is None and result["executionVersions"]["messageCode"] == code, "AC-T1-NOTICE-CONTRACT"
     assert len(calls) == 1, "AC-T1-NOTICE-CONTRACT"
 
-    wrong_code = (
-        "REFERENCE_TITLE_UNSUPPORTED" if code == "EXCLUDE_TITLE_UNSUPPORTED" else "EXCLUDE_TITLE_UNSUPPORTED"
-    )
+    wrong_code = "EXCLUDE_TITLE_UNSUPPORTED" if filters.get("scopeNote") else "EPISODE_TARGET_UNSUPPORTED"
     for mutation in [
         {"messageCode": wrong_code},
         {"messageCode": "M1"},
@@ -356,6 +360,38 @@ def test_condition_notice_contract(setup, code, filters, effective):
         assert exc.status == 502, "AC-T1-NOTICE-CONTRACT"
     else:
         pytest.fail("AC-T1-NOTICE-CONTRACT")
+
+
+@pytest.mark.parametrize(
+    ("filters", "code"),
+    [
+        (
+            {"referenceTitles": ["기준 작품"], "excludeTitles": ["제외 작품"]},
+            "EXCLUDE_TITLE_UNSUPPORTED",
+        ),
+        (
+            {"scopeNote": "episode", "media": "tv", "runtimeMax": 40},
+            "TV_RUNTIME_UNSUPPORTED",
+        ),
+        (
+            {
+                "referenceTitles": ["기준 작품"],
+                "excludeTitles": ["제외 작품"],
+                "media": "tv",
+                "runtimeMax": 40,
+            },
+            "EXCLUDE_TITLE_UNSUPPORTED",
+        ),
+    ],
+)
+def test_condition_notice_rejects_matching_but_nonpriority_code(setup, filters, code):
+    app, _, snap, response = setup
+    response.update(condition_notice(code, filters=filters))
+
+    with pytest.raises(DomainError, match="AI_UPSTREAM_ERROR") as exc:
+        asyncio.run(resolve_result(app, snap))
+
+    assert exc.value.status == 502
 
 
 @pytest.mark.parametrize("field", tuple(condition_notice()))
@@ -472,3 +508,22 @@ def test_unapplied_notice_cannot_replace_the_sent_interpretation(setup):
     with pytest.raises(DomainError) as exc:
         asyncio.run(resolve_result(app, snap))
     assert exc.value.status == 502
+
+
+@pytest.mark.parametrize("mismatch", ["state", "omitted", "target_without_flag"])
+def test_change_notice_matches_sent_request(setup, mismatch):
+    app, _, snap, response = setup
+    code = "CONDITION_TARGET_UNSPECIFIED" if mismatch == "target_without_flag" else "CONDITION_LIMIT_EXCEEDED"
+    response.update(condition_notice(code, filters={}))
+    previous = json.loads(json.dumps(response["interpretation"]))
+    snap["previousInterpretation"] = previous
+    if mismatch == "state":
+        previous["semanticQuery"] = "다른 조건"
+    if mismatch == "omitted":
+        previous["filters"]["genresAny"] = []
+    try:
+        asyncio.run(resolve_result(app, snap))
+    except DomainError as exc:
+        assert exc.status == 502, "CHAT-CHANGE-NOTICE-REQUEST-MISMATCH"
+    else:
+        pytest.fail("CHAT-CHANGE-NOTICE-REQUEST-MISMATCH")

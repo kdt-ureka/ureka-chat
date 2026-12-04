@@ -222,14 +222,22 @@ Use the [transition and rollback procedure](https://github.com/kdt-ureka/ureka-d
 before switching either process. The authenticated metrics endpoint reports queue
 wait, redeliveries, publish failures, and unpublished outbox count and age.
 
-### Recommend contract rollout
+The separate `RECOMMEND_WATCHED_CONTENT_IDS_ENABLED` flag defaults to false. Enable it
+only after all target Recommend instances accept `watchedContentIds`.
 
-The new request fields are disabled by default. Enable
-`RECOMMEND_WATCHED_CONTENT_IDS_ENABLED`,
-`RECOMMEND_PREVIOUS_CONDITION_NOTICE_ENABLED`, and
-`RECOMMEND_PREVIOUS_CHANGE_NOT_APPLIED_ENABLED` only after all target recommend
-instances support the corresponding fields. Deploy chat support for the two
-new response codes before enabling recommend's first limit notice.
-When rolling back while protected conversations remain, disable first limit
-notice generation on recommend and keep the compatible request and response
-handlers active.
+### 조건 안내 후속 요청 검증
+
+Chat은 Recommend 안내 6종을 검증하고 저장합니다. 후속 필드 전송은
+`CHAT_RECOMMEND_NOTICE_CONTEXT_ENABLED`를 기본 `false`로 둡니다. 모든 Recommend
+인스턴스가 새 요청 필드를 수신할 수 있을 때 Chat API와 worker에 함께 적용합니다.
+
+고정 Recommend 커밋 `46d6618ca423b8a640fd31c0a08b954a1b496d94`을
+`../ureka-recommend`에 체크아웃한 뒤, 전용 PostgreSQL과 두 서비스의 실제 계약 경계를 검증합니다.
+모델과 카탈로그에는 합성 응답을 사용합니다.
+
+```sh
+docker compose run --build --rm \
+  -v "$PWD/../ureka-recommend:/recommend:ro" \
+  -e TEST_RECOMMEND_CHECKOUT=/recommend test \
+  python -m pytest -q tests/integration/test_recommend_notice_compatibility.py
+```

@@ -2,7 +2,7 @@
 
 import json
 import unicodedata
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -126,7 +126,8 @@ class RagInterpretation(StrictModel):
 class RagPick(StrictModel):
     contentId: str
     reason: Nonblank
-    evidence: list[Evidence] = Field(min_length=1, max_length=6)
+    # Legacy producer field. An omitted field is accepted, but an explicit value must be valid.
+    evidence: list[Evidence] = Field(default_factory=list, min_length=1, max_length=6)
 
     @model_validator(mode="after")
     def identity(self) -> Self:
@@ -176,7 +177,8 @@ ConditionNoticeCode = Literal[
 
 
 ChangeNoticeCode = Literal["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"]
-CHANGE_NOTICE_CODES = ("CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED")
+UNSUPPORTED_NOTICE_CODES = frozenset(get_args(ConditionNoticeCode))
+CHANGE_NOTICE_CODES = frozenset(get_args(ChangeNoticeCode))
 
 
 class RagResponse(StrictModel):
@@ -249,9 +251,10 @@ class RagResponse(StrictModel):
                     or set(self.metadata.execution) != {"interpret"}
                 ):
                     raise ValueError("Invalid condition notice")
-                if self.messageCode in CHANGE_NOTICE_CODES:
-                    if self.metadata.ignoredConditions:
-                        raise ValueError("Unapplied conditions must not carry ignored conditions")
+                is_change_notice = self.messageCode in CHANGE_NOTICE_CODES
+                if is_change_notice and self.metadata.ignoredConditions:
+                    raise ValueError("Invalid change notice metadata")
+                if is_change_notice:
                     return self
                 filters = self.interpretation.filters
                 conditions = self.interpretation.effectiveConditions
@@ -273,8 +276,15 @@ class RagResponse(StrictModel):
                         "TV_RUNTIME_UNSUPPORTED",
                     ),
                 )
-                expected_code = next((code for matched, code in candidates if matched), None)
-                if self.messageCode is None or self.messageCode != expected_code:
+                # During the title-search rollout, either priority can have produced the notice.
+                matched_codes = [code for matched, code in candidates if matched]
+                without_titles = [
+                    code
+                    for code in matched_codes
+                    if code not in {"REFERENCE_TITLE_UNSUPPORTED", "EXCLUDE_TITLE_UNSUPPORTED"}
+                ]
+                expected_codes = {*matched_codes[:1], *without_titles[:1]}
+                if self.messageCode not in expected_codes:
                     raise ValueError("Condition notice code does not match interpretation")
             elif (
                 self.notice is not None

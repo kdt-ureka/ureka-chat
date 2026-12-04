@@ -4,9 +4,11 @@ import threading
 from uuid import uuid4
 
 import httpx
+import jwt
 import psycopg
 import pytest
 
+from app.config import get_settings
 from app.main import app
 from tests.integration.test_persona_api import GENRES, SYSTEM
 from tests.rag_fixtures import condition_notice, rag_response
@@ -730,7 +732,7 @@ def test_notice_code_requires_latest_matching_response(flow, monkeypatch):
     send_chat(flow, persona, "작품 빼줘")
     send_chat(flow, persona, "다시 추천해 줘")
     assert "previousConditionNoticeCode" not in calls[-1]
-    monkeypatch.setattr(get_settings(), "recommend_previous_condition_notice_enabled", True)
+    monkeypatch.setattr(get_settings(), "chat_recommend_notice_context_enabled", True)
     result["contractResponse"] = rag_response(kind="OUT_OF_SCOPE")
     send_chat(flow, persona, "날씨")
     assert calls[-1]["previousConditionNoticeCode"] == "EXCLUDE_TITLE_UNSUPPORTED"
@@ -755,8 +757,7 @@ def test_unapplied_notice_preserves_state_and_requires_flag(flow, monkeypatch):
     _, state = send_chat(flow, persona, "응")
     assert state["status"] == "FAILED"
     assert "previousChangeNotApplied" not in calls[-1]
-    monkeypatch.setattr(get_settings(), "recommend_previous_condition_notice_enabled", True)
-    monkeypatch.setattr(get_settings(), "recommend_previous_change_not_applied_enabled", True)
+    monkeypatch.setattr(get_settings(), "chat_recommend_notice_context_enabled", True)
     _, state = send_chat(flow, persona, "응")
     assert state["status"] == "COMPLETED"
     assert calls[-1]["previousChangeNotApplied"] is True
@@ -790,3 +791,323 @@ def test_missing_final_genre_override_preserves_selection(flow):
     assert response.status_code == 201
     assert calls[-1]["conditions"]["genreIds"] == GENRES
     assert "genreIds" not in calls[-1]["finalOverrides"]
+
+
+@pytest.fixture
+def notice_flag():
+    settings = get_settings()
+    original = settings.chat_recommend_notice_context_enabled
+    settings.chat_recommend_notice_context_enabled = True
+    yield settings
+    settings.chat_recommend_notice_context_enabled = original
+
+
+@pytest.mark.parametrize(
+    ("code", "filters", "copy"),
+    [
+        ("EXCLUDE_TITLE_UNSUPPORTED", {"excludeTitles": ["작품"]}, "작품 제목으로 제외할 수 없어요"),
+        ("REFERENCE_TITLE_UNSUPPORTED", {"referenceTitles": ["작품"]}, "비슷한 작품을 찾는 조건을 빼고"),
+        ("EPISODE_TARGET_UNSUPPORTED", {"scopeNote": "episode"}, "회차 조건을 빼고"),
+        ("TV_RUNTIME_UNSUPPORTED", {"media": "tv", "runtimeMin": 60}, "시간 조건을 빼고"),
+        ("CONDITION_LIMIT_EXCEEDED", {}, "이번 요청을 적용하지 못했어요"),
+        ("CONDITION_TARGET_UNSPECIFIED", {}, "줄이거나 빼려는 조건을 구체적으로 알려 주세요"),
+    ],
+)
+def test_all_notice_codes_persist_without_cards(flow, notice_flag, code, filters, copy):
+    _, _, _, url, result, calls = flow
+    persona = create_custom(flow)
+    send_chat(flow, persona, "추천해줘")
+    notice = condition_notice(code, filters=filters)
+    if code in {"CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"}:
+        notice["interpretation"] = rag_response()["interpretation"]
+    if code == "CONDITION_TARGET_UNSPECIFIED":
+        limit = condition_notice("CONDITION_LIMIT_EXCEEDED", filters={})
+        limit["interpretation"] = notice["interpretation"]
+        result["contractResponse"] = limit
+        send_chat(flow, persona, "조건 추가")
+    result["contractResponse"] = notice
+    response, state = send_chat(flow, persona, "후속 요청")
+    signature = "CHAT-NOTICE-PERSISTED-CODE"
+    assert state["status"] == "COMPLETED" and copy in state["assistantMessage"]["text"], signature
+    assert "event: done" in response.text and "event: result" not in response.text, signature
+    with psycopg.connect(url) as conn:
+        versions = conn.execute(
+            "SELECT payload->'executionVersions' FROM chat.messages WHERE role='ASSISTANT' "
+            "ORDER BY sequence_no DESC LIMIT 1"
+        ).fetchone()[0]
+    assert versions["messageCode"] == code and versions["interpretation"] == notice["interpretation"], (
+        signature
+    )
+    assert calls[-1]["excludedContentIds"] == [CONTENT], signature
+
+
+@pytest.mark.parametrize("code", ["REFERENCE_TITLE_UNSUPPORTED", "TV_RUNTIME_UNSUPPORTED"])
+def test_title_transition_notice_is_restored_with_received_code(flow, notice_flag, code):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    filters = {"referenceTitles": ["기준 작품"], "media": "tv", "runtimeMax": 40}
+    notice = condition_notice(code, filters=filters)
+    result["contractResponse"] = notice
+
+    response, state = send_chat(flow, persona, "기준 작품과 비슷한 40분 이하 TV 추천")
+    assert state["status"] == "COMPLETED"
+    assert "event: done" in response.text and "event: result" not in response.text
+    assert ("시간 조건을 빼고" if code == "TV_RUNTIME_UNSUPPORTED" else "비슷한 작품") in (
+        state["assistantMessage"]["text"]
+    )
+
+    result["contractResponse"] = rag_response()
+    _, follow_up = send_chat(flow, persona, "그 조건은 빼줘")
+    assert follow_up["status"] == "COMPLETED"
+    assert calls[-1]["previousInterpretation"] == notice["interpretation"]
+    assert calls[-1]["previousConditionNoticeCode"] == code
+
+
+@pytest.mark.parametrize(
+    "later_response",
+    [None, "OUT_OF_SCOPE", "CLARIFY", "RECOMMEND", "LEGACY_NOTICE", "CODELESS", "FAILED", "GENRE"],
+)
+def test_notice_context_requires_same_completed_row(flow, notice_flag, later_response):
+    client, headers, _, url, result, calls = flow
+    persona = create_custom(flow)
+    notice = condition_notice()
+    result["contractResponse"] = notice
+    send_chat(flow, persona, "제목으로 제외")
+    if later_response == "LEGACY_NOTICE":
+        result["contractResponse"] = condition_notice(
+            "REFERENCE_TITLE_UNSUPPORTED", filters={"referenceTitles": ["기준 작품"]}
+        )
+        send_chat(flow, persona, "다른 조건")
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "UPDATE chat.messages SET payload=payload #- '{executionVersions,interpretation}' "
+                "WHERE payload->'executionVersions'->>'messageCode'='REFERENCE_TITLE_UNSUPPORTED'"
+            )
+    elif later_response == "CODELESS":
+        with psycopg.connect(url) as conn:
+            conn.execute("UPDATE chat.messages SET payload=payload #- '{executionVersions,messageCode}'")
+    elif later_response == "FAILED":
+        result["contractResponse"] = {}
+        _, failed = send_chat(flow, persona, "실패하는 요청")
+        assert failed["status"] == "FAILED", "CHAT-NOTICE-SAME-COMPLETED-ROW"
+    elif later_response not in {None, "GENRE"}:
+        result["contractResponse"] = rag_response(kind=later_response)
+        send_chat(flow, persona, "다른 질문")
+    result["contractResponse"] = rag_response()
+    signature = "CHAT-NOTICE-SAME-COMPLETED-ROW"
+    if later_response == "GENRE":
+        response = client.post(
+            "/api/chat/v1/recommendations",
+            json={"personaId": persona, "genreIds": GENRES},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 201 and calls[-1]["requestKind"] == "GENRE", signature
+        assert calls[-1]["previousInterpretation"] is None, signature
+        assert not {"previousConditionNoticeCode", "previousChangeNotApplied"} & calls[-1].keys(), signature
+        return
+    send_chat(flow, persona, "그 조건은 빼줘")
+    if later_response in {None, "FAILED"}:
+        assert calls[-1]["previousConditionNoticeCode"] == notice["messageCode"], signature
+    else:
+        assert "previousConditionNoticeCode" not in calls[-1], signature
+    if later_response in {None, "OUT_OF_SCOPE", "LEGACY_NOTICE", "CODELESS", "FAILED"}:
+        assert calls[-1]["previousInterpretation"] == notice["interpretation"], signature
+
+
+@pytest.mark.parametrize("code", ["CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"])
+@pytest.mark.parametrize("prior", ["recommend", "clarify", "missing"])
+def test_change_notice_restores_applied_row(flow, notice_flag, code, prior):
+    _, _, _, url, result, calls = flow
+    persona = create_custom(flow)
+    original = condition_notice()
+    result["contractResponse"] = original
+    send_chat(flow, persona, "제목으로 제외")
+    limit = condition_notice("CONDITION_LIMIT_EXCEEDED")
+    result["contractResponse"] = limit
+    send_chat(flow, persona, "조건을 더 추가")
+    if code == "CONDITION_TARGET_UNSPECIFIED":
+        result["contractResponse"] = condition_notice(code)
+        send_chat(flow, persona, "응")
+    # A distinctive persisted value makes row selection observable even though valid notices echo the prior state.
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.messages SET payload=jsonb_set(payload, "
+            "'{executionVersions,interpretation,semanticQuery}', to_jsonb('보류된 상태'::text)) "
+            "WHERE payload->'executionVersions'->>'messageCode'=%s",
+            (code,),
+        )
+        if prior == "clarify":
+            clarified = rag_response(kind="CLARIFY")
+            conn.execute(
+                "UPDATE chat.messages SET payload=jsonb_set(jsonb_set(payload, "
+                "'{executionVersions,responseType}', '\"CLARIFY\"'::jsonb), "
+                "'{executionVersions,interpretation}', %s::jsonb) "
+                "WHERE payload->'executionVersions'->>'messageCode'='EXCLUDE_TITLE_UNSUPPORTED'",
+                (json.dumps(clarified["interpretation"]),),
+            )
+        elif prior == "missing":
+            conn.execute(
+                "UPDATE chat.messages SET payload=payload #- '{executionVersions,interpretation}' "
+                "WHERE payload->'executionVersions'->>'messageCode'='EXCLUDE_TITLE_UNSUPPORTED'"
+            )
+    result["contractResponse"] = rag_response()
+    send_chat(flow, persona, "후속 요청")
+    signature = "CHAT-RESTORES-APPLIED-ROW"
+    if prior == "recommend":
+        assert calls[-1]["previousInterpretation"] == original["interpretation"], signature
+        assert calls[-1]["previousChangeNotApplied"] is True, signature
+    else:
+        expected = rag_response(kind="CLARIFY")["interpretation"] if prior == "clarify" else None
+        assert calls[-1]["previousInterpretation"] == expected, signature
+        assert "previousChangeNotApplied" not in calls[-1], signature
+    assert "previousConditionNoticeCode" not in calls[-1], signature
+
+
+def test_worker_notice_context_respects_send_flag(flow, notice_flag):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    result["contractResponse"] = condition_notice()
+    send_chat(flow, persona, "제목으로 제외")
+    signature = "CHAT-WORKER-NOTICE-SEND-FLAG"
+    assert "previousConditionNoticeCode" not in calls[-1], signature
+    send_chat(flow, persona, "응")
+    assert calls[-1]["previousConditionNoticeCode"] == "EXCLUDE_TITLE_UNSUPPORTED", signature
+    notice_flag.chat_recommend_notice_context_enabled = False
+    send_chat(flow, persona, "응")
+    assert "previousConditionNoticeCode" not in calls[-1], signature
+
+
+def test_recommendation_watch_claim_requires_owned_completed_item_and_valid_link(flow):
+    client, headers, token, url, *_ = flow
+    claims = jwt.decode(token(), options={"verify_signature": False})
+    other = token(sub=str(uuid4()), actor_id=str(uuid4()))
+    guest_id = str(uuid4())
+    guest = token(kind="GUEST", sub=guest_id, actor_id=guest_id)
+    internal = {"X-Internal-Token": "local-test-token"}
+    actor = claims["actor_id"]
+    path = f"/api/chat/v1/contents/{CONTENT}/watch-clicks"
+    eligibility_path = f"/internal/v1/actors/{actor}/contents/{CONTENT}/rating-eligibility"
+
+    def watch(body, auth=headers, key=None, target=path):
+        return client.post(target, json=body, headers={**auth, "Idempotency-Key": key or str(uuid4())})
+
+    generic = {"ottProviderId": OTT}
+    legacy_key = str(uuid4())
+    original = watch(generic, key=legacy_key)
+    assert original.status_code == 201
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+
+    recommendation = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert recommendation.status_code == 201, recommendation.text
+    run = recommendation.json()["data"]["recommendation"]["recommendationId"]
+    sourced = {**generic, "recommendationRunId": run}
+    assert watch(sourced, key=legacy_key).status_code == 409
+    assert watch({**sourced, "recommendationRunId": None}).status_code == 400
+    assert watch(sourced, {"Authorization": f"Bearer {guest}"}).status_code == 403
+    for rejected in (
+        watch(sourced, {"Authorization": f"Bearer {other}"}),
+        watch(sourced, target=f"/api/chat/v1/contents/{uuid4()}/watch-clicks"),
+        watch({**sourced, "recommendationRunId": str(uuid4())}),
+    ):
+        assert rejected.status_code == 404
+        assert rejected.json()["error"]["code"] == "CHAT_RECOMMENDATION_NOT_FOUND"
+    assert watch({**sourced, "ottProviderId": str(uuid4())}).status_code == 503
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM chat.watch_click_summaries WHERE actor_id=%s", (actor,)
+        ).fetchone() == (1,)
+
+    key = str(uuid4())
+    accepted = watch(sourced, key=key)
+    assert accepted.status_code == 201, accepted.text
+    assert watch(sourced, key=key).json()["data"] == accepted.json()["data"]
+    assert watch(generic, key=legacy_key).json()["data"] == original.json()["data"]
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": True}
+    with psycopg.connect(url) as conn:
+        proof = conn.execute(
+            "SELECT first_clicked_at FROM chat.recommendation_watch_clicks WHERE actor_id=%s", (actor,)
+        ).fetchone()
+    assert watch(sourced).status_code == 201
+    assert watch(generic).status_code == 201
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT first_clicked_at FROM chat.recommendation_watch_clicks WHERE actor_id=%s", (actor,)
+        ).fetchall() == [proof]
+        conn.execute("DELETE FROM chat.recommendation_runs WHERE run_id=%s", (run,))
+    assert watch(sourced, key=key).status_code == 201
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": True}
+
+    cleanup = client.put(
+        f"/internal/v1/subject-cleanups/{uuid4()}",
+        json={"subjectKind": "MEMBER", "subjectId": claims["sub"], "actorId": actor},
+        headers=internal,
+    )
+    assert cleanup.status_code == 204
+    assert client.get(eligibility_path, headers=internal).json() == {"eligible": False}
+    assert client.get(f"/internal/v1/actors/{actor}/rating-eligible-contents", headers=internal).json() == {
+        "items": [],
+        "nextCursor": None,
+    }
+
+
+def test_rating_candidate_cursor_uses_timestamp_uuid_and_member_scope(api):
+    client, headers, token, url = api
+    actor = jwt.decode(token(), options={"verify_signature": False})["actor_id"]
+    assert client.get("/api/chat/v1/personas", headers=headers).status_code == 200
+    other = str(uuid4())
+    guest = str(uuid4())
+    internal = {"X-Internal-Token": "local-test-token"}
+    path = f"/internal/v1/actors/{actor}/rating-eligible-contents"
+    ids = sorted(str(uuid4()) for _ in range(22))
+    recent = ids[-1]
+    with psycopg.connect(url) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO chat.participants(actor_id, kind, expires_at) VALUES (%s, 'GUEST', now() + interval '1 day')",
+            (guest,),
+        )
+        cursor.executemany(
+            "INSERT INTO chat.recommendation_watch_clicks(actor_id, content_id, first_clicked_at) "
+            "VALUES (%s, %s, %s)",
+            [(actor, content_id, "2026-01-01T00:00:00Z") for content_id in ids[:-1]]
+            + [(actor, recent, "2026-01-02T00:00:00Z"), (guest, recent, "2026-01-02T00:00:00Z")],
+        )
+    assert client.get(path).status_code == 401
+    assert client.get(f"/internal/v1/actors/{actor}/contents/{recent}/rating-eligibility").status_code == 401
+    assert (
+        client.get(
+            f"/internal/v1/actors/invalid/contents/{recent}/rating-eligibility", headers=internal
+        ).status_code
+        == 400
+    )
+    assert client.get(
+        f"/internal/v1/actors/{guest}/contents/{recent}/rating-eligibility", headers=internal
+    ).json() == {"eligible": False}
+    first = client.get(path, headers=internal).json()
+    assert [item["contentId"] for item in first["items"]] == [recent, *ids[:19]]
+    cursor = first["nextCursor"]
+    assert cursor and "=" not in cursor
+    for malformed in ("", cursor + "=", "not+a+cursor"):
+        response = client.get(path, headers=internal, params={"cursor": malformed})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+    assert (
+        client.get(
+            f"/internal/v1/actors/{other}/rating-eligible-contents",
+            headers=internal,
+            params={"cursor": cursor},
+        ).status_code
+        == 400
+    )
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "DELETE FROM chat.recommendation_watch_clicks WHERE actor_id=%s AND content_id=%s",
+            (actor, ids[18]),
+        )
+    second = client.get(path, headers=internal, params={"cursor": cursor}).json()
+    assert [item["contentId"] for item in second["items"]] == ids[19:21]
+    assert second["nextCursor"] is None
