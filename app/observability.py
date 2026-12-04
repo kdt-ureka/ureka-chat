@@ -55,6 +55,24 @@ def install_observability(app: FastAPI) -> None:
                 .mappings()
                 .all()
             )
+            if get_settings().chat_worker_mode == "sqs":
+                pending, age = (
+                    await conn.execute(
+                        text(
+                            "SELECT count(*), COALESCE(max(EXTRACT(EPOCH FROM clock_timestamp()-created_at)),0) "
+                            "FROM chat.chat_outbox WHERE expired_at IS NULL"
+                        )
+                    )
+                ).one()
+                delivery = (
+                    await conn.execute(
+                        text(
+                            "SELECT publish_failures, redeliveries, queue_wait_seconds, received FROM chat.sqs_metrics"
+                        )
+                    )
+                ).one()
+            else:
+                delivery = None
         lines = ["# TYPE chat_requests_total counter"]
         for group, count in sorted(requests.items()):
             lines.append(f'chat_requests_total{{status="{group}"}} {count}')
@@ -70,5 +88,16 @@ def install_observability(app: FastAPI) -> None:
         lines += [
             f'chat_paid_call_rejections_total{{reason="{reason}"}} {total}' for reason, total in rejections
         ]
+        if delivery is not None:
+            lines.extend(
+                [
+                    f"chat_outbox_unpublished {pending}",
+                    f"chat_outbox_oldest_seconds {age}",
+                    f"chat_sqs_publish_failures_total {delivery.publish_failures}",
+                    f"chat_sqs_redeliveries_total {delivery.redeliveries}",
+                    f"chat_sqs_queue_wait_seconds_sum {delivery.queue_wait_seconds}",
+                    f"chat_sqs_queue_wait_seconds_count {delivery.received}",
+                ]
+            )
         lines += render(list(llm_rows))
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
