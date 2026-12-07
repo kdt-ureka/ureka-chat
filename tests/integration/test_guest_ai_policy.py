@@ -30,7 +30,9 @@ def test_guest_recommendations_denied_before_database(flow, monkeypatch, route):
         )
     else:
         response = client.post(
-            f"/api/chat/v1/personas/{SYSTEM}/chat-requests", json={"text": "추천해 줘"}, headers=headers
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": None, "text": "추천해 줘"},
+            headers=headers,
         )
     assert response.status_code == 403, "AC-GUEST-RECOMMENDATION-403"
     assert response.json()["error"] == {
@@ -56,10 +58,10 @@ def test_guest_persona_creation_keeps_general_permission_error(flow):  # noqa: F
 def test_member_recommendation_paths_remain_available(flow):  # noqa: F811
     client, headers, *_ = flow
     assert submit(client, headers).status_code == 201, "AC-MEMBER-RECOMMENDATION"
-    persona = create_custom(flow)
+    create_custom(flow)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
-        json={"text": "추천해 줘"},
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "추천해 줘"},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert "event: done" in response.text, "AC-MEMBER-RECOMMENDATION"

@@ -11,7 +11,7 @@ import pytest
 from app.adapters.auth import actor_from_token
 from app.api import chat_routes
 from app.main import app
-from app.schemas.chat import ChatInput
+from app.schemas.chat import ConversationChatInput
 from app.services import usage
 from app.services.chat import accept_chat
 from app.worker import run_once
@@ -135,9 +135,11 @@ def test_shared_stop_at_paid_boundaries(api):
     client, member, token, url = api
     with psycopg.connect(url) as conn:
         conn.execute("TRUNCATE chat.guest_genre_budget")
-    persona = create_custom(api)
+    create_custom(api)
     actor = asyncio.run(actor_from_token(member["Authorization"]))
-    accepted, _ = asyncio.run(accept_chat(actor, persona, ChatInput(text="추천해 줘"), str(uuid4())))
+    accepted, _ = asyncio.run(
+        accept_chat(actor, ConversationChatInput(conversationId=None, text="추천해 줘"), str(uuid4()))
+    )
     with psycopg.connect(url) as conn:
         conn.execute("UPDATE chat.paid_call_control SET paused=true")
     marker = "AC-T4-PAID-STOP"
@@ -217,8 +219,8 @@ def test_guest_budget_metrics(budget):
 )
 def test_paid_call_error_matches_sse_and_status(api, monkeypatch, code, control_sql):
     client, member, _, url = api
-    persona = create_custom(api)
-    path = f"/api/chat/v1/personas/{persona}/chat-requests"
+    create_custom(api)
+    path = "/api/chat/v1/conversations/chat-requests"
     original_state = chat_routes.request_state
     original_transport = app.state.provider_transport
     paid_calls = []
@@ -246,7 +248,7 @@ def test_paid_call_error_matches_sse_and_status(api, monkeypatch, code, control_
         return client.post(
             path,
             headers={**member, "Idempotency-Key": str(uuid4())},
-            json={"text": "영화 추천해 줘"},
+            json={"conversationId": None, "text": "영화 추천해 줘"},
         )
 
     try:

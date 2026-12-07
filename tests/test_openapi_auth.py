@@ -18,7 +18,7 @@ def test_swagger_declares_http_bearer_security(monkeypatch):
     for path, method in [
         ("/api/chat/v1/recommendations", "post"),
         ("/api/chat/v1/personas", "get"),
-        ("/api/chat/v1/personas/{persona_id}/chat-requests", "post"),
+        ("/api/chat/v1/conversations/chat-requests", "post"),
     ]:
         operation = document["paths"][path][method]
         assert any(

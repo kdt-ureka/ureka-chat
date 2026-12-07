@@ -221,5 +221,5 @@ def test_invalid_cleanup_actor_returns400(api, body):
 
 def test_malformed_path_is_404(api):
     client, headers, _, _ = api
-    response = client.get("/api/chat/v1/personas/invalid/conversation", headers=headers)
+    response = client.get("/api/chat/v1/conversations/invalid", headers=headers)
     assert response.status_code == 404, "AC-PATH-MALFORMED"

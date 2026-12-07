@@ -11,7 +11,7 @@ from starlette.responses import Response
 
 from app.api.routes import CurrentActor, envelope
 from app.errors import DomainError
-from app.schemas.chat import ChatInput, GenreInput, WatchInput
+from app.schemas.chat import ConversationChatInput, ConversationTitleInput, GenreInput, WatchInput
 from app.schemas.responses import (
     ERROR_RESPONSES,
     ChatReferenceData,
@@ -24,7 +24,7 @@ from app.schemas.responses import (
     WatchData,
 )
 from app.services.chat import accept_chat, request_state
-from app.services.history import conversations, delete_conversation, messages, persona_conversation
+from app.services.history import conversation_detail, conversations, delete_conversation, messages
 from app.services.recommendations import recommend
 from app.services.usage import get_quota
 from app.services.watch_clicks import watch_click
@@ -43,9 +43,16 @@ async def genre_recommendation(
     return envelope(request, await recommend(request.app, actor, body, str(idempotency_key)), 201)
 
 
-@router.get("/personas/{persona_id}/conversation", response_model=Envelope[ConversationData])
-async def current_conversation(request: Request, actor: CurrentActor, persona_id: UUID) -> JSONResponse:
-    return envelope(request, await persona_conversation(actor, str(persona_id)))
+@router.get("/conversations/{conversation_id}", response_model=Envelope[ConversationData])
+async def get_conversation(request: Request, actor: CurrentActor, conversation_id: UUID) -> JSONResponse:
+    return envelope(request, await conversation_detail(actor, str(conversation_id)))
+
+
+@router.patch("/conversations/{conversation_id}", response_model=Envelope[ConversationData])
+async def rename_conversation(
+    request: Request, actor: CurrentActor, conversation_id: UUID, body: ConversationTitleInput
+) -> JSONResponse:
+    return envelope(request, await conversation_detail(actor, str(conversation_id), title=body.title))
 
 
 @router.get("/conversations", response_model=Envelope[ConversationList])
@@ -97,7 +104,7 @@ async def watch(
 
 
 @router.post(
-    "/personas/{persona_id}/chat-requests",
+    "/conversations/chat-requests",
     response_model=Envelope[ChatReferenceData],
     responses={
         200: {
@@ -109,11 +116,10 @@ async def watch(
 async def chat(
     request: Request,
     actor: CurrentActor,
-    persona_id: UUID,
-    body: ChatInput,
+    body: ConversationChatInput,
     idempotency_key: Annotated[UUID, Header()],
 ) -> Response:
-    accepted, replay = await accept_chat(actor, str(persona_id), body, str(idempotency_key), app=request.app)
+    accepted, replay = await accept_chat(actor, body, str(idempotency_key), app=request.app)
     if replay:
         return envelope(request, accepted)
     quota = (await get_quota(actor))["chatQuota"]
@@ -182,7 +188,7 @@ async def chat(
     )
 
 
-@router.delete("/personas/{persona_id}/conversation", status_code=204)
-async def remove_conversation(actor: CurrentActor, persona_id: UUID) -> Response:
-    await delete_conversation(actor, str(persona_id))
+@router.delete("/conversations/{conversation_id}", status_code=204)
+async def remove_conversation(actor: CurrentActor, conversation_id: UUID) -> Response:
+    await delete_conversation(actor, str(conversation_id))
     return Response(status_code=204)

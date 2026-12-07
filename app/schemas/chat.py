@@ -87,7 +87,6 @@ class GenreInput(BaseModel):
 class WatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ottProviderId: UUID
-
     recommendationRunId: UUID | SkipJsonSchema[None] = None
 
     @field_validator("recommendationRunId")
@@ -96,3 +95,34 @@ class WatchInput(BaseModel):
         if value is None:
             raise ValueError("recommendationRunId must be a UUID when provided")
         return value
+
+
+class ConversationChatInput(ChatInput):
+    conversationId: UUID | None = Field()
+
+    @field_validator("conversationId", mode="before")
+    @classmethod
+    def parse_conversation_id(cls, value: object) -> UUID | None:
+        if value is None or isinstance(value, UUID):
+            return value
+        if not isinstance(value, str):
+            raise ValueError("conversationId must be a UUID or null")
+        return UUID(value)
+
+
+CONVERSATION_TITLE_MAX = 60
+
+
+class ConversationTitleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    title: str
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        if any(unicodedata.category(char) == "Cc" or char in "\u2028\u2029" for char in value):
+            raise ValueError("title cannot contain line breaks or control characters")
+        title = unicodedata.normalize("NFC", value).strip()
+        if not 1 <= len(title) <= CONVERSATION_TITLE_MAX:
+            raise ValueError("title must be 1..60 characters")
+        return title

@@ -12,7 +12,7 @@ from app.api import chat_routes
 from app.config import get_settings
 from app.errors import DomainError
 from app.main import app
-from app.schemas.chat import ChatInput
+from app.schemas.chat import ConversationChatInput
 from app.services.chat import accept_chat
 from app.sqs import publish_once
 from app.worker import claim, maintain_sqs, receive_once
@@ -53,15 +53,23 @@ class TestQueue:
 def enqueue(flow, monkeypatch):  # noqa: F811
     monkeypatch.setattr(app.state, "run_worker_once", None, raising=False)
     client, headers, _, _, _, _ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     monkeypatch.setattr(get_settings(), "chat_worker_mode", "sqs")
     actor = asyncio.run(actor_from_token(headers["Authorization"]))
     key = str(uuid4())
-    body = ChatInput(text="추천해 줘")
-    result, replay = asyncio.run(accept_chat(actor, persona, body, key, app=app))
+    body = ConversationChatInput(conversationId=None, text="추천해 줘")
+    result, replay = asyncio.run(accept_chat(actor, body, key, app=app))
     assert not replay
+    original, replay = asyncio.run(accept_chat(actor, body, key, app=app))
+    assert replay
+    assert original["chatRequest"] == {
+        "chatRequestId": result["chatRequestId"],
+        "conversationId": result["conversationId"],
+        "status": "PROCESSING",
+    }
+    followup = ConversationChatInput(conversationId=result["conversationId"], text="다른 추천")
     with pytest.raises(DomainError) as exc:
-        asyncio.run(accept_chat(actor, persona, body, key, app=app))
+        asyncio.run(accept_chat(actor, followup, str(uuid4()), app=app))
     assert exc.value.status == 409
     assert exc.value.code == "CHAT_REQUEST_IN_PROGRESS"
     with psycopg.connect(flow[3]) as conn:
@@ -119,20 +127,21 @@ def test_invalid_message_retained_missing_request_deleted(flow):  # noqa: F811
 
 def test_outbox_and_request_roll_back_together(flow, monkeypatch):  # noqa: F811
     client, headers, _, url, _, _ = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     monkeypatch.setattr(get_settings(), "chat_worker_mode", "sqs")
     with psycopg.connect(url) as conn:
         conn.execute("ALTER TABLE chat.chat_outbox ADD CONSTRAINT reject_outbox CHECK (false)")
     try:
         response = client.post(
-            f"/api/chat/v1/personas/{persona}/chat-requests",
+            "/api/chat/v1/conversations/chat-requests",
             headers={**headers, "Idempotency-Key": str(uuid4())},
-            json={"text": "추천해 줘"},
+            json={"conversationId": None, "text": "추천해 줘"},
         )
         assert response.status_code in {500, 503}
         with psycopg.connect(url) as conn:
             assert conn.execute("SELECT count(*) FROM chat.chat_requests").fetchone()[0] == 0
             assert conn.execute("SELECT count(*) FROM chat.chat_outbox").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM chat.conversations").fetchone()[0] == 0
         quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
         assert quota["chatQuota"]["used"] == 0
     finally:
@@ -153,7 +162,7 @@ def expire_request(url, identity):
 
 def test_published_message_lost_expires_in_sse_and_get(flow, monkeypatch):  # noqa: F811
     client, headers, _, url, _, calls = flow
-    persona = create_custom(flow)
+    create_custom(flow)
     monkeypatch.setattr(app.state, "run_worker_once", None, raising=False)
     monkeypatch.setattr(get_settings(), "chat_worker_mode", "sqs")
     queue = TestQueue()
@@ -178,9 +187,9 @@ def test_published_message_lost_expires_in_sse_and_get(flow, monkeypatch):  # no
 
     monkeypatch.setattr(chat_routes, "request_state", advance_after_accept)
     response = client.post(
-        f"/api/chat/v1/personas/{persona}/chat-requests",
+        "/api/chat/v1/conversations/chat-requests",
         headers={**headers, "Idempotency-Key": str(uuid4())},
-        json={"text": "추천해 줘"},
+        json={"conversationId": None, "text": "추천해 줘"},
     )
     assert response.status_code == 200
     (identity,) = request_ids
