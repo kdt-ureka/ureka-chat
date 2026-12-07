@@ -75,7 +75,8 @@ async def resolve_rag_result(
     conditions = deepcopy(snapshot.get("screenConditions", {}))
     if genre:
         conditions["genreIds"] = context["preferences"]["genreIds"]
-    excluded = set(context["excludedContentIds"])
+    recent_exclusions = dict.fromkeys(context["excludedContentIds"])
+    excluded = set(recent_exclusions)
     confirmed_watched = None
     settings = get_settings()
     overrides = snapshot.get("finalOverrides", {})
@@ -98,10 +99,14 @@ async def resolve_rag_result(
             raise DomainError(
                 503, "COMMON_SERVICE_UNAVAILABLE", "시청 제외 정보를 확인할 수 없습니다"
             ) from None
-        if not split_watched:
-            excluded.update(confirmed_watched)
-    if len(excluded | (confirmed_watched or set())) > 1000:
-        raise DomainError(400, "COMMON_INVALID_INPUT", "제외 작품은 최대 1000개까지 전달할 수 있습니다")
+    watched = confirmed_watched or set()
+    if len(excluded | watched) > 1000:
+        if genre or len(watched) > 1000:
+            raise DomainError(400, "COMMON_INVALID_INPUT", "제외 작품은 최대 1000개까지 전달할 수 있습니다")
+        recent_unwatched = [content_id for content_id in recent_exclusions if content_id not in watched]
+        excluded = (excluded & watched) | set(recent_unwatched[: 1000 - len(watched)])
+    if not split_watched:
+        excluded.update(watched)
     body = {
         "contractVersion": "recommend-rag-v1",
         "requestId": context["requestId"],

@@ -241,6 +241,7 @@ def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count, split
 
     monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", split)
     _, watched = watched_db
+    snap["requestKind"] = "GENRE"
     watched.extend(str(uuid4()) for _ in range(count - 1))
     snap["providerInput"]["excludedContentIds"] = [str(uuid4())]
     snap["finalOverrides"] = {"excludeWatched": True}
@@ -258,6 +259,33 @@ def test_confirmed_exclusion_cap_never_truncates(setup, watched_db, count, split
             assert exc.status == 400 and not calls, "RAG-EXCLUSION-CAP"
         else:
             pytest.fail("RAG-EXCLUSION-CAP")
+
+
+@pytest.mark.parametrize("watched_count", [999, 1000, 1001])
+def test_chat_exclusion_cap_preserves_watched_and_newest_recommendations(
+    setup, watched_db, monkeypatch, watched_count
+):
+    from app.adapters.auth import Actor
+    from app.config import get_settings
+
+    app, calls, snap, _ = setup
+    monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", True)
+    _, watched = watched_db
+    watched.extend(str(uuid4()) for _ in range(watched_count))
+    newest, older = str(uuid4()), str(uuid4())
+    snap["providerInput"]["excludedContentIds"] = [newest, newest, older, watched[-1]]
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    if watched_count > 1000:
+        with pytest.raises(DomainError) as exc:
+            asyncio.run(resolve_result(app, snap, actor=actor))
+        assert exc.value.status == 400
+        assert not calls
+        return
+    asyncio.run(resolve_result(app, snap, actor=actor))
+    body = json.loads(calls[0].content)
+    expected = {watched[-1], newest} if watched_count == 999 else {watched[-1]}
+    assert set(body["excludedContentIds"]) == expected
+    assert set(body["watchedContentIds"]) == set(watched)
 
 
 @pytest.mark.parametrize("legacy_evidence", [False, True])
