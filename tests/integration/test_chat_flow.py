@@ -48,13 +48,14 @@ def flow(api):
                 ),
             )
         if request.url.path == "/internal/v1/contents":
+            requested_ids = request.url.params.get_list("contentIds")
             return httpx.Response(
                 200,
                 json={
                     "items": [
                         {
                             "content": {
-                                "contentId": CONTENT,
+                                "contentId": content_id,
                                 "title": "합성 작품",
                                 "runtimeMinutes": 90,
                                 "genreIds": GENRES,
@@ -64,9 +65,9 @@ def flow(api):
                             "watchProviders": [],
                             "externalRating": None,
                         }
+                        for content_id in result.get("availableContentIds", [CONTENT])
+                        if content_id in requested_ids
                     ]
-                    if CONTENT in request.url.params.get("ids", request.url.params.get("contentIds", ""))
-                    else []
                 },
             )
         if "/watch-links/" in request.url.path:
@@ -269,11 +270,14 @@ def test_partial_missing_and_zero(flow):
 
 
 def test_previous_result_excluded_once(flow):
-    client, headers, _, _, _, calls = flow
+    client, headers, _, _, result, calls = flow
     body = {"personaId": SYSTEM, "genreIds": GENRES}
     first = client.post(
         "/api/chat/v1/recommendations", json=body, headers={**headers, "Idempotency-Key": str(uuid4())}
     ).json()["data"]["recommendation"]
+    second = str(uuid4())
+    result["availableContentIds"] = [CONTENT, second]
+    result["recommendations"] = [{"contentId": second, "reason": "다른 작품"}]
     response = client.post(
         "/api/chat/v1/recommendations",
         json={**body, "previousRecommendationId": first["recommendationId"]},
@@ -284,7 +288,7 @@ def test_previous_result_excluded_once(flow):
     client.post(
         "/api/chat/v1/recommendations", json=body, headers={**headers, "Idempotency-Key": str(uuid4())}
     )
-    assert calls[-1]["excludedContentIds"] == [CONTENT]
+    assert calls[-1]["excludedContentIds"] == [second]
 
 
 def test_raw_history_is_not_sent_and_conversation_survives_edit(flow):

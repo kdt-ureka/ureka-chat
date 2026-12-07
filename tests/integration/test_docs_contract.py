@@ -87,11 +87,14 @@ def test_conditions_persist_and_clear(flow):
     assert "maxRuntimeMinutes" not in calls[-1]["conditions"]
 
 
-def test_custom_chat_automatically_excludes_previous(flow):
-    client, headers, _, _, _, calls = flow
+def test_custom_chat_excludes_all_shown_items_in_selected_conversation(flow):
+    client, headers, _, _, result, calls = flow
     create_custom(flow)
     conversation = None
-    for _ in range(3):
+    second = str(uuid4())
+    result["availableContentIds"] = [CONTENT, second]
+    for content_id in (CONTENT, second, None, None):
+        result["recommendations"] = [{"contentId": content_id, "reason": "추천 이유"}] if content_id else []
         r = client.post(
             "/api/chat/v1/conversations/chat-requests",
             json={"conversationId": conversation, "text": "next"},
@@ -103,7 +106,7 @@ def test_custom_chat_automatically_excludes_previous(flow):
             for line in r.text.splitlines()
             if line.startswith("data: ")
         )
-    assert calls[-1]["excludedContentIds"] == [CONTENT], "DOC-PREVIOUS"
+    assert calls[-1]["excludedContentIds"] == sorted([CONTENT, second]), "DOC-PREVIOUS"
     fresh = client.post(
         "/api/chat/v1/conversations/chat-requests",
         json={"conversationId": None, "text": "new conversation"},

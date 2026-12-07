@@ -21,7 +21,7 @@ async def snapshot(
     conversation: str | None = None,
     previous: str | None = None,
 ) -> InputSnapshot:
-    refs, excluded = [], []
+    refs = []
     # Explicit references must belong to this actor/persona. Empty/failed results
     # do not replace the last nonempty successful recommendation.
     if previous:
@@ -33,26 +33,28 @@ async def snapshot(
         )
         if not valid:
             raise invalid("이전 추천을 확인해 주세요")
-    previous_valid = await conn.scalar(
-        text(
-            "SELECT run_id FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
-            "AND (CAST(:conversation AS uuid) IS NULL OR conversation_id=CAST(:conversation AS uuid)) "
-            "AND status='COMPLETED' AND result_count>0 ORDER BY completed_at DESC,run_id DESC LIMIT 1"
-        ),
-        {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
-    )
-    if previous_valid:
-        excluded = [
-            str(x)
-            for x in (
-                await conn.execute(
-                    text(
-                        "SELECT content_id FROM chat.recommendation_items WHERE run_id=:previous ORDER BY rank"
-                    ),
-                    {"previous": previous_valid},
-                )
-            ).scalars()
-        ]
+    if conversation is not None:
+        items = await conn.execute(
+            text(
+                "SELECT i.content_id FROM chat.recommendation_runs r "
+                "JOIN chat.recommendation_items i ON i.run_id=r.run_id "
+                "WHERE r.actor_id=:actor AND r.persona_id=:persona AND r.conversation_id=:conversation "
+                "AND r.status='COMPLETED' AND r.result_count>0 "
+                "ORDER BY r.completed_at DESC, r.run_id DESC, i.rank"
+            ),
+            {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+        )
+    else:
+        items = await conn.execute(
+            text(
+                "SELECT content_id FROM chat.recommendation_items WHERE run_id=("
+                "SELECT run_id FROM chat.recommendation_runs WHERE actor_id=:actor AND persona_id=:persona "
+                "AND status='COMPLETED' AND result_count>0 ORDER BY completed_at DESC,run_id DESC LIMIT 1"
+                ") ORDER BY rank"
+            ),
+            {"actor": actor.actor_id, "persona": persona["persona_id"]},
+        )
+    excluded = list(dict.fromkeys(str(content_id) for content_id in items.scalars()))
     history = (
         (
             await conn.execute(
@@ -119,7 +121,7 @@ async def snapshot(
             "text": body.get("text", ""),
             "conditions": conditions,
             "conversationMessages": [],
-            "excludedContentIds": list(dict.fromkeys(excluded)),
+            "excludedContentIds": excluded,
             "targetCount": 3,
         },
     }
