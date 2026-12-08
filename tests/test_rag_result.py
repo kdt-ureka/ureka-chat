@@ -555,3 +555,79 @@ def test_change_notice_matches_sent_request(setup, mismatch):
         assert exc.status == 502, "CHAT-CHANGE-NOTICE-REQUEST-MISMATCH"
     else:
         pytest.fail("CHAT-CHANGE-NOTICE-REQUEST-MISMATCH")
+
+
+@pytest.mark.parametrize(
+    ("case", "forwarded"),
+    [
+        ("valid", True),
+        ("ignored_only", True),
+        ("empty", False),
+        ("duplicate_click", False),
+        ("duplicate_ignored", False),
+        ("overlap", False),
+        ("weight_low", False),
+        ("weight_high", False),
+        ("weight_string", False),
+        ("weight_bool", False),
+        ("weight_fraction", False),
+        ("http_error", False),
+        ("timeout", False),
+        ("disabled", False),
+        ("genre", False),
+        ("guest", False),
+    ],
+)
+def test_click_preference_is_optional_and_validated(setup, monkeypatch, case, forwarded):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, _ = setup
+    monkeypatch.setattr(get_settings(), "chat_click_preference_enabled", case != "disabled")
+    actor = Actor(str(uuid4()), "GUEST" if case == "guest" else "MEMBER", str(uuid4()), None)
+    if case == "genre":
+        snap["requestKind"] = "GENRE"
+    click_id, ignored_id = str(uuid4()), str(uuid4())
+    weights = {
+        "weight_low": 0,
+        "weight_high": 101,
+        "weight_string": "3",
+        "weight_bool": True,
+        "weight_fraction": 1.5,
+    }
+    click = {"contentId": click_id, "weight": weights.get(case, 3)}
+    summary = {
+        "version": "click-pref-v1",
+        "computedAt": "2026-12-08T00:00:00Z",
+        "clicks": [] if case in {"ignored_only", "empty"} else [click],
+        "ignoredContentIds": [] if case == "empty" else [click_id if case == "overlap" else ignored_id],
+    }
+    if case == "duplicate_click":
+        summary["clicks"].append({**click, "weight": 1})
+    if case == "duplicate_ignored":
+        summary["ignoredContentIds"].append(ignored_id)
+    original = app.state.provider_transport
+    lookups = []
+
+    async def transport(request):
+        if request.url.path.endswith("/click-preference"):
+            lookups.append(request)
+            if case == "timeout":
+                await asyncio.sleep(2)
+            if case == "http_error":
+                return httpx.Response(503)
+            return httpx.Response(200, json=summary)
+        return await original.handle_async_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(transport)
+    asyncio.run(resolve_result(app, snap, actor=actor))
+    body = json.loads(calls[0].content)
+    assert len(calls) == 1
+    assert body["preferences"] == snap["providerInput"]["preferences"]
+    assert len(lookups) == (0 if case in {"disabled", "genre", "guest"} else 1)
+    if lookups:
+        assert lookups[0].url.path == f"/internal/v1/users/{actor.user_id}/click-preference"
+    if forwarded:
+        assert body["clickPreference"] == summary
+    else:
+        assert "clickPreference" not in body
+    assert "clickPreference" not in snap["providerInput"]

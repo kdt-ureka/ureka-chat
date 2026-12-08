@@ -2,6 +2,7 @@
 
 import json
 import unicodedata
+from datetime import datetime
 from typing import Annotated, Literal, Self, get_args
 from uuid import UUID
 
@@ -24,6 +25,24 @@ def canonical_ids(values: list[str]) -> None:
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class ClickPreferenceItem(StrictModel):
+    contentId: str
+    weight: Annotated[int, Field(ge=1, le=100)]
+
+
+class ClickPreference(StrictModel):
+    version: Literal["click-pref-v1"]
+    clicks: Annotated[list[ClickPreferenceItem], Field(max_length=30)]
+    ignoredContentIds: Annotated[list[str], Field(max_length=200)]
+    computedAt: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")]
+
+    @model_validator(mode="after")
+    def validate_summary(self) -> Self:
+        canonical_ids([click.contentId for click in self.clicks] + self.ignoredContentIds)
+        datetime.fromisoformat(self.computedAt)
+        return self
 
 
 class PublicConditions(Conditions):

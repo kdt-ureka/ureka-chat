@@ -15,7 +15,13 @@ from app.adapters.providers import call_provider
 from app.config import get_settings
 from app.errors import DomainError
 from app.repositories.database import database
-from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES, RagInterpretation, RagResponse
+from app.schemas.rag import (
+    CHANGE_NOTICE_CODES,
+    UNSUPPORTED_NOTICE_CODES,
+    ClickPreference,
+    RagInterpretation,
+    RagResponse,
+)
 from app.schemas.responses import Card
 from app.services.paid_calls import check_paid_call_start
 from app.services.usage import KST
@@ -52,6 +58,21 @@ async def watched_content_ids(actor: Actor, limit: int | None = None) -> set[str
             )
         ).scalars()
         return {str(identity) for identity in rows}
+
+
+async def click_preference(app: FastAPI, user_id: str, deadline: datetime) -> JsonObject | None:
+    try:
+        timeout = min(0.5, remaining(deadline))
+        async with asyncio.timeout(timeout):
+            raw = await call_provider(
+                app, "content", "GET", f"/internal/v1/users/{user_id}/click-preference", timeout=timeout
+            )
+            summary = ClickPreference.model_validate(raw)
+    except (DomainError, TimeoutError, ValidationError, RecursionError):
+        return None
+    if summary.clicks or summary.ignoredContentIds:
+        return summary.model_dump()
+    return None
 
 
 async def resolve_rag_result(
@@ -129,6 +150,16 @@ async def resolve_rag_result(
                 body["previousChangeNotApplied"] = True
             elif notice_code in UNSUPPORTED_NOTICE_CODES:
                 body["previousConditionNoticeCode"] = notice_code
+    if (
+        settings.chat_click_preference_enabled
+        and not genre
+        and actor
+        and actor.kind == "MEMBER"
+        and actor.user_id
+    ):
+        summary = await click_preference(app, actor.user_id, recommend_deadline)
+        if summary is not None:
+            body["clickPreference"] = summary
     try:
         async with asyncio.timeout(remaining(recommend_deadline)):
             await check_paid_call_start()

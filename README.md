@@ -243,3 +243,10 @@ docker compose run --build --rm \
   -e TEST_RECOMMEND_CHECKOUT=/recommend test \
   python -m pytest -q tests/integration/test_recommend_notice_compatibility.py
 ```
+
+### 클릭 취향 요약 전달
+
+`CHAT_CLICK_PREFERENCE_ENABLED`의 기본값은 `false`입니다. content의 INT-CONTENT-005와 recommend의
+`clickPreference` 수신 배포를 확인한 뒤 켭니다. 켜면 회원의 채팅 추천에서만 recommend 호출 전 요약을 최대
+500ms 동안 조회합니다. 비어 있거나 유효하지 않은 요약, 조회 실패 또는 시간 초과는 요약 없이 진행합니다.
+요약은 저장하거나 로그에 남기지 않습니다.
