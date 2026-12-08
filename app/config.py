@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     guest_genre_daily_limit: int = Field(default=200, ge=1, le=2147483647)
 
     chat_recommend_notice_context_enabled: bool = False
+    chat_click_preference_enabled: bool = False
     service_name: str = "ureka-chat"
     chat_worker_mode: Literal["db", "sqs"] = "db"
     chat_sqs_queue_url: str = ""
