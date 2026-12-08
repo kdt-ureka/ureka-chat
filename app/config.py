@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     jwt_public_key: str = ""
     jwt_public_key_file: str = ""
     jwt_issuer: str = "ureka-auth"
+    chat_metrics_token: SecretStr = SecretStr("")
     internal_service_token: str = Field(default="", validation_alias="INTERNAL_SERVICE_TOKEN")
     recommend_completion_reserve_seconds: float | None = Field(default=None, gt=0, lt=15, allow_inf_nan=False)
     recommend_watched_content_ids_enabled: bool = False

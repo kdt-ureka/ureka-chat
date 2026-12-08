@@ -410,7 +410,7 @@ def test_recovered_lease_does_not_recall_provider(api):
 def test_safe_metrics(flow):
     client, headers, *_ = flow
     client.get("/api/chat/v1/message-quota", headers=headers)
-    response = client.get("/internal/v1/metrics", headers={"X-Internal-Token": "local-test-token"})
+    response = client.get("/internal/v1/metrics", headers={"Authorization": "Bearer metrics-test-token"})
     assert response.status_code == 200, "AC-T28-PROTECTED"
     assert "chat_requests_total" in response.text
     assert "Bearer" not in response.text

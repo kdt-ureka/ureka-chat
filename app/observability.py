@@ -1,19 +1,32 @@
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from secrets import compare_digest
 from time import monotonic
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
 from starlette.responses import Response
 
+from app.adapters.auth import bearer_header
 from app.ai_diagnostics import configure_ai_logging
-from app.api.routes import internal_auth
 from app.config import get_settings
+from app.errors import DomainError
 from app.llm_metrics import render
 from app.repositories.database import database
 from app.services.usage import KST
+
+
+async def metrics_auth(authorization: Annotated[str | None, Depends(bearer_header)]) -> None:
+    expected = get_settings().chat_metrics_token.get_secret_value()
+    if (
+        not expected
+        or not authorization
+        or not compare_digest(authorization.encode(), f"Bearer {expected}".encode())
+    ):
+        raise DomainError(401, "AUTH_UNAUTHORIZED", "인증 정보를 확인해 주세요")
 
 
 def install_observability(app: FastAPI) -> None:
@@ -31,7 +44,7 @@ def install_observability(app: FastAPI) -> None:
         seconds[group] += monotonic() - start
         return response
 
-    @app.get("/internal/v1/metrics", dependencies=[Depends(internal_auth)], include_in_schema=False)
+    @app.get("/internal/v1/metrics", dependencies=[Depends(metrics_auth)], include_in_schema=False)
     async def metrics() -> PlainTextResponse:
         async with database() as conn:
             backlog = await conn.scalar(

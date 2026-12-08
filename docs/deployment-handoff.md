@@ -14,7 +14,7 @@
 | ESO/Secret | DB 접속값, INTERNAL_SERVICE_TOKEN, AI_API_KEY는 Secret으로 주입. JWT는 공개키만 마운트. 키 원문·실제 ARN/계정 ID는 GitOps에 커밋 금지 |
 | 외부 연결 | Gemini API HTTPS 연결은 페르소나 생성 api에 필요. worker는 recommend rag-v1 호출만 하며 chat 해석·답변 AI를 호출하지 않음. NetworkPolicy 자체는 DNS 이름을 일반적으로 지원하지 않으므로 CNI의 FQDN 정책 또는 승인된 egress proxy 방식으로 CN이 구체화 |
 | 내부 연결 | 각 프로세스에 DB, 필요한 content/recommend HTTP 연결, DNS만 허용. 사용자 Ingress에 /internal/** 노출 금지 |
-| 관측 | api /internal/v1/metrics를 내부 토큰으로 scrape. worker의 LLM 집계는 DB를 통해 api에서도 보임. 중복 replica scrape 총합 주의 |
+| 관측 | API의 `/internal/v1/metrics`는 `CHAT_METRICS_TOKEN`을 `Authorization: Bearer <token>`으로 보내 수집. worker의 LLM 집계는 DB를 통해 api에서도 보임. 중복 replica scrape 총합 주의 |
 
 ## 완료 검증
 

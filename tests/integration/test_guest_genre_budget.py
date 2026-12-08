@@ -204,7 +204,7 @@ def test_guest_budget_metrics(budget):
     with psycopg.connect(url) as conn:
         conn.execute("UPDATE chat.guest_genre_budget SET used_count=1")
     assert client.get("/internal/v1/metrics").status_code == 401, marker
-    response = client.get("/internal/v1/metrics", headers={"X-Internal-Token": "local-test-token"})
+    response = client.get("/internal/v1/metrics", headers={"Authorization": "Bearer metrics-test-token"})
     assert response.status_code == 200 and "chat_guest_genre_daily_used 1\n" in response.text, marker
     assert "chat_guest_genre_daily_limit 200\n" in response.text, marker
     assert 'chat_paid_call_rejections_total{reason="guest_limit"} 1\n' in response.text, marker

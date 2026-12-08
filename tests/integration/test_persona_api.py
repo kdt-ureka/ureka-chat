@@ -31,6 +31,7 @@ def api(monkeypatch, isolated_database):
     monkeypatch.setenv("API_DOCS_ENABLED", "true")
     monkeypatch.setenv("JWT_PUBLIC_KEY", public)
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "local-test-token")
+    monkeypatch.setenv("CHAT_METRICS_TOKEN", "metrics-test-token")
     monkeypatch.setenv("AI_MODE", "local-fixture")
     monkeypatch.setenv("AI_API_KEY", "synthetic-only")
     get_settings.cache_clear()
