@@ -72,7 +72,7 @@ docker compose run --rm test python -m pytest -q tests/integration/test_chat_flo
 - API-CHAT-014~016: 회원 커스텀 채팅 SSE, 상태 복구, 한도 조회. 시스템 자유 채팅은 후속 Should.
 - 내부 subject-cleanups: 탈퇴/비회원 만료 삭제, 중복 처리, 늦은 작업 차단. 차단 기록은 안전한 제거 조건이 확정되기 전 삭제하지 않습니다.
 - 접수와 차감은 원자적이며 접수 후 실패해도 차감합니다. PostgreSQL worker lease와 전체 15초 기한을 사용하며 HTTP 연결 종료가 작업을 취소하지 않습니다.
-- `/healthz`는 생존, `/readyz`는 DB 연결과 추천 마감 예약 설정, `/internal/v1/metrics`는 내부 토큰으로 보호한 로컬 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
+- `/healthz`는 생존, `/readyz`는 DB 연결과 추천 마감 예약 설정, `/internal/v1/metrics`는 지표 전용 Bearer 토큰으로 보호한 지표입니다. 원문·토큰·actor ID를 지표에 넣지 않습니다.
 
 이번 범위에서 제외한 API/입력은 OpenAPI에 새 기능으로 노출하지 않습니다. 프론트엔드, 실제 recommend RAG 검색 연동과 content DB 직접 접근, 마이페이지·관심 없음·사용자 대화 삭제·일반 시스템 채팅·배포·성능 합격 기준은 포함하지 않습니다. 선택 조건은 계약대로 보존/전달하지만 실제 검색 함수의 러닝타임 적용은 제공자 계약 변경과 실제 연동 검증이 필요합니다. `isAdult=true` 작품은 제외하고 19세 등급 자체는 허용합니다.
 
@@ -99,6 +99,7 @@ docker compose run --rm test python -m pytest -q tests/integration/test_chat_flo
 | JWT_PUBLIC_KEY / JWT_PUBLIC_KEY_FILE | auth RS256 공개키 PEM 또는 파일 |
 | JWT_ISSUER | 기본 ureka-auth (JWT_AUDIENCE는 사용하지 않음) |
 | INTERNAL_SERVICE_TOKEN | 내부 송수신 토큰, 미설정 상태에서는 내부 호출 거부 |
+| CHAT_METRICS_TOKEN | 지표 전용 토큰. Prometheus는 `Authorization: Bearer <token>`으로 전송 |
 | RECOMMEND_BASE_URL / CONTENT_BASE_URL | 외부 서비스 주소, 로컬에서는 모의 provider |
 
 `.env`는 저장소 루트 파일만 읽으며 이미지에는 넣지 않습니다. 실제 secret은 커밋하지 않습니다. migration은 서버가 자동 실행하지 않으며 운영 DB에 문서 DDL을 직접 실행하지 않습니다.
@@ -150,6 +151,10 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 
 내부 인증 환경변수는 `INTERNAL_SERVICE_TOKEN`을 사용합니다. 기존 `INTERNAL_TOKEN`은 전환 기간에만 대체값으로 허용하며 사용 시 값 없이 폐기 예정 경고를 기록합니다. 두 변수가 함께 있으면 새 변수가 우선하며, 새 변수가 빈 값이어도 이전 값으로 대체하지 않습니다. HTTP 헤더 `X-Internal-Token`은 유지합니다.
 
+`/internal/v1/metrics`를 수집하려면 chat API와 Prometheus에 같은 지표 전용 Secret을 설정합니다.
+Prometheus는 `Authorization: Bearer <token>`으로 보내야 하며, 토큰 미설정·누락·불일치 시 401을 반환합니다.
+이미 수집 중인 환경에서는 chat 이미지와 Prometheus 인증 설정을 같은 배포 일정에 반영합니다.
+
 
 ## PR #12 관측·배포 인계
 
@@ -158,7 +163,7 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 - Alembic `0002_llm_metrics`를 api·worker 시작 전에 적용합니다. 추가 테이블은 개인정보가 없는 운영용 집계이며 업무 ERD 테이블을 변경하지 않습니다.
 - `ohp_llm_calls_total{stage,outcome}`: 논리 AI 호출 수. `ohp_llm_attempts_total{stage,outcome}`: 실제 HTTP 시도 수(재시도 포함). 새 호출의 stage는 persona, outcome은 success/failure입니다. 이전 interpret/answer 집계는 과거 기록으로 남습니다.
 - `ohp_llm_tokens_total{stage,outcome,type}`: 제공자가 응답에 알려준 input/output/total 토큰 누계. 재시도·잘못된 출력에서 제공된 사용량도 포함합니다. usageMetadata가 없으면 0이며 추정하지 않습니다. total에는 제공자 내부 토큰이 포함될 수 있어 input+output과 다를 수 있습니다. 금액·청구서 지표가 아닙니다.
-- api·worker가 같은 DB에 원자적으로 집계하고 API의 내부 토큰으로 보호된 `/internal/v1/metrics`에서 노출합니다. worker 직접 HTTP 포트는 필요하지 않습니다. 여러 API replica에서 같은 DB 총합을 노출하므로 수집기는 하나의 논리 대상만 scrape하거나 replica 간 중복 합산을 피해야 합니다.
+- api·worker가 같은 DB에 원자적으로 집계하고 API의 지표 전용 토큰으로 보호된 `/internal/v1/metrics`에서 노출합니다. worker 직접 HTTP 포트는 필요하지 않습니다. 여러 API replica에서 같은 DB 총합을 노출하므로 수집기는 하나의 논리 대상만 scrape하거나 replica 간 중복 합산을 피해야 합니다.
 - 기록은 호출 완료 시 최대 250ms 및 남은 전체 기한 내에서 best effort로 수행합니다. 프로세스 강제 종료·기한 소진·DB 장애에는 누락될 수 있으며 정확한 과금 정산에 쓰지 않습니다. 요청 원문·actor·토큰·동적 모델명은 라벨에 넣지 않습니다.
 - CN 배포 후속: [이슈 #25](https://github.com/kdt-ureka/ureka-chat/issues/25), 상세 체크리스트는 [배포 인계](docs/deployment-handoff.md)를 따릅니다. Helm·ESO·NetworkPolicy의 실제 구현/클러스터 적용은 CN 후속이며 아직 완료가 아닙니다.
 
