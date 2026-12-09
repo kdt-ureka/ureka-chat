@@ -57,6 +57,14 @@ class PublicConditions(Conditions):
         return self
 
 
+CountryCodes = Annotated[
+    list[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]], Field(max_length=100)
+]
+LanguageCodes = Annotated[
+    list[Annotated[str, StringConstraints(pattern=r"^[a-z]{2}$")]], Field(max_length=100)
+]
+
+
 class Filters(StrictModel):
     media: Literal["movie", "series", "variety", "tv"] | None = None
     genresAny: Ints | None = None
@@ -66,14 +74,10 @@ class Filters(StrictModel):
     runtimeMax: int | None = Field(default=None, ge=0, le=600)
     kidsSafe: bool | None = None
     ratingMax: Literal["ALL", "12", "15", "19"] | None = None
-    countries: (
-        Annotated[list[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]], Field(max_length=100)]
-        | None
-    ) = None
-    languages: (
-        Annotated[list[Annotated[str, StringConstraints(pattern=r"^[a-z]{2}$")]], Field(max_length=100)]
-        | None
-    ) = None
+    countries: CountryCodes | None = None
+    languages: LanguageCodes | None = None
+    countriesNone: CountryCodes | None = None
+    languagesNone: LanguageCodes | None = None
     releaseYearMin: int | None = Field(default=None, ge=1, le=9999)
     releaseYearMax: int | None = Field(default=None, ge=1, le=9999)
     seasonsMin: int | None = Field(default=None, ge=0)
@@ -91,6 +95,12 @@ class Filters(StrictModel):
             value = getattr(self, name)
             if value is None or isinstance(value, list) and len(value) != len(set(value)):
                 raise ValueError("Null or duplicate filter")
+        for included, excluded in (("countries", "countriesNone"), ("languages", "languagesNone")):
+            if excluded not in self.model_fields_set:
+                continue
+            codes = getattr(self, excluded)
+            if not codes or set(codes).intersection(getattr(self, included) or ()):
+                raise ValueError("Empty exclusion or overlapping included and excluded codes")
         for stem in ("runtime", "releaseYear", "seasons", "episodes"):
             lo, hi = getattr(self, stem + "Min"), getattr(self, stem + "Max")
             if lo is not None and hi is not None and lo > hi:

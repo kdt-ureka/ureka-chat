@@ -672,6 +672,28 @@ def send_chat(flow, persona, query):
     return response, state
 
 
+def test_country_and_language_exclusions_are_restored_in_next_turn(flow):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    response = rag_response()
+    interpretation = response["interpretation"]
+    interpretation["filters"] = {"countries": ["KR"], "countriesNone": ["JP"], "languagesNone": ["ja"]}
+    interpretation["conditionSources"] = {
+        "filters.countries": "CURRENT_TEXT",
+        "filters.countriesNone": "CURRENT_TEXT",
+        "filters.languagesNone": "CURRENT_TEXT",
+    }
+    result["contractResponse"] = response
+    _, state = send_chat(flow, persona, "한국 영화로, 일본 작품과 일본어 작품은 빼줘")
+    assert state["status"] == "COMPLETED"
+    assert calls[-1]["previousInterpretation"] is None
+
+    result["contractResponse"] = rag_response()
+    _, state = send_chat(flow, persona, "좀 더 짧은 걸로")
+    assert state["status"] == "COMPLETED"
+    assert calls[-1]["previousInterpretation"] == interpretation
+
+
 def test_condition_notice_persists_without_cards(flow):
     _, _, _, url, result, _ = flow
     persona = create_custom(flow)
