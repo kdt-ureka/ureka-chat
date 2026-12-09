@@ -315,6 +315,7 @@ async def main() -> None:
     clock = asyncio.get_running_loop().time
     next_maintenance = clock()
     retry_delay = 1.0
+    consecutive_failures = 0
     while True:
         stage = "maintenance"
         try:
@@ -324,16 +325,19 @@ async def main() -> None:
             stage = "poll"
             busy = await run_once(app)
         except (OperationalError, DisconnectionError, gaierror) as exc:
+            consecutive_failures += 1
             logging.getLogger(__name__).warning(
-                "DB worker connection failed during %s (%s); retrying in %g seconds",
+                "DB worker connection failed during %s (%s); consecutive_failures=%d; retrying in %g seconds",
                 stage,
                 type(exc).__name__,
+                consecutive_failures,
                 retry_delay,
             )
             await asyncio.sleep(retry_delay)
             retry_delay = min(retry_delay * 2, 5.0)
             continue
         retry_delay = 1.0
+        consecutive_failures = 0
         if not busy:
             await asyncio.sleep(settings.chat_worker_poll_interval_seconds)
 

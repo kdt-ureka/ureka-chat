@@ -121,6 +121,15 @@ def test_connection_errors_back_off_and_reset_after_recovery(monkeypatch, caplog
     assert claims[0] == 1
     assert "during maintenance (OperationalError)" in caplog.text
     assert "during poll (OperationalError)" in caplog.text
+    warnings = [record.getMessage() for record in caplog.records if record.name == worker.__name__]
+    assert [message.split("consecutive_failures=")[1].split(";")[0] for message in warnings] == [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "1",
+    ]
     assert "private DB address" not in caplog.text
 
 
