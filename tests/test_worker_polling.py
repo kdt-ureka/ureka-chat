@@ -1,7 +1,9 @@
 import asyncio
+from socket import gaierror
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 import app.worker as worker
 from app.config import Settings
@@ -11,12 +13,14 @@ class StopLoop(Exception):
     pass
 
 
-def run_loop(monkeypatch, *, jobs, poll=0.5, interval=5.0, maintenance_duration=0.0):
+def run_loop(monkeypatch, *, jobs, poll=0.5, interval=5.0, maintenance_duration=0.0, maintenance_errors=()):
     now = [0.0]
     maintenance_at, sleeps, claims = [], [], []
 
     async def maintenance():
         maintenance_at.append(now[0])
+        if len(maintenance_at) <= len(maintenance_errors):
+            raise maintenance_errors[len(maintenance_at) - 1]
         now[0] += maintenance_duration
 
     async def run_once(app):
@@ -24,6 +28,8 @@ def run_loop(monkeypatch, *, jobs, poll=0.5, interval=5.0, maintenance_duration=
         if len(claims) > len(jobs):
             raise StopLoop
         busy = jobs[len(claims) - 1]
+        if isinstance(busy, Exception):
+            raise busy
         if busy:
             now[0] += 0.25
         return busy
@@ -101,3 +107,23 @@ def test_worker_interval_defaults_and_environment(monkeypatch):
     settings = Settings(_env_file=None)
     assert settings.chat_worker_poll_interval_seconds == 0.25
     assert settings.chat_worker_maintenance_interval_seconds == 10
+
+
+def test_connection_errors_back_off_and_reset_after_recovery(monkeypatch, caplog):
+    error = OperationalError(None, None, gaierror("private DB address"))
+    maintenance, sleeps, claims = run_loop(
+        monkeypatch,
+        maintenance_errors=[error],
+        jobs=[error] * 4 + [True, error, False],
+    )
+    assert sleeps == [1, 2, 4, 5, 5, 1, 0.5]
+    assert maintenance[:2] == [0, 1]
+    assert claims[0] == 1
+    assert "during maintenance (OperationalError)" in caplog.text
+    assert "during poll (OperationalError)" in caplog.text
+    assert "private DB address" not in caplog.text
+
+
+def test_unexpected_database_error_still_propagates(monkeypatch):
+    with pytest.raises(ProgrammingError):
+        run_loop(monkeypatch, jobs=[ProgrammingError(None, None, ValueError("bad SQL"))])

@@ -4,11 +4,12 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from socket import gaierror
 from uuid import uuid4
 
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, OperationalError, SQLAlchemyError
 
 from app.adapters.auth import Actor
 from app.config import get_settings
@@ -313,11 +314,27 @@ async def main() -> None:
         return
     clock = asyncio.get_running_loop().time
     next_maintenance = clock()
+    retry_delay = 1.0
     while True:
-        if clock() >= next_maintenance:
-            await maintenance()
-            next_maintenance = clock() + settings.chat_worker_maintenance_interval_seconds
-        if not await run_once(app):
+        stage = "maintenance"
+        try:
+            if clock() >= next_maintenance:
+                await maintenance()
+                next_maintenance = clock() + settings.chat_worker_maintenance_interval_seconds
+            stage = "poll"
+            busy = await run_once(app)
+        except (OperationalError, DisconnectionError, gaierror) as exc:
+            logging.getLogger(__name__).warning(
+                "DB worker connection failed during %s (%s); retrying in %g seconds",
+                stage,
+                type(exc).__name__,
+                retry_delay,
+            )
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2, 5.0)
+            continue
+        retry_delay = 1.0
+        if not busy:
             await asyncio.sleep(settings.chat_worker_poll_interval_seconds)
 
 
