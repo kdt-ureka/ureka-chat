@@ -138,3 +138,23 @@ def test_change_notice_rejects_invalid_metadata(invalid_field):
     else:
         metadata[invalid_field]["search"] = {"attempts": 1}
     assert rejected(payload), "CHAT-CHANGE-NOTICE-METADATA"
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"countriesNone": []},
+        {"languagesNone": None},
+        {"countriesNone": ["jp"]},
+        {"languagesNone": ["JA"]},
+        {"countriesNone": ["JP", "JP"]},
+        {"languagesNone": ["ja", "ja"]},
+        {"countries": ["JP"], "countriesNone": ["JP"]},
+        {"languages": ["ja"], "languagesNone": ["ja"]},
+        {"countriesNone": [f"{a}{b}" for a in "ABCD" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]},
+    ],
+)
+def test_invalid_country_or_language_exclusions_are_rejected(filters):
+    payload = rag_response()
+    payload["interpretation"]["filters"] = filters
+    assert rejected(payload)
