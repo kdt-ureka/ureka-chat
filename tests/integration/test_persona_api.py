@@ -18,7 +18,7 @@ SYSTEM = str(uuid4())
 
 
 @pytest.fixture
-def api(monkeypatch, isolated_database):
+def api(request, monkeypatch, isolated_database):
     import os
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -31,6 +31,8 @@ def api(monkeypatch, isolated_database):
     monkeypatch.setenv("API_DOCS_ENABLED", "true")
     monkeypatch.setenv("JWT_PUBLIC_KEY", public)
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "local-test-token")
+    if getattr(request, "param", None) is not None:
+        monkeypatch.setenv("CHAT_API_DB_POOL_SIZE", str(request.param))
     monkeypatch.setenv("CHAT_METRICS_TOKEN", "metrics-test-token")
     monkeypatch.setenv("AI_MODE", "local-fixture")
     monkeypatch.setenv("AI_API_KEY", "synthetic-only")
@@ -224,3 +226,20 @@ def test_malformed_path_is_404(api):
     client, headers, _, _ = api
     response = client.get("/api/chat/v1/conversations/invalid", headers=headers)
     assert response.status_code == 404, "AC-PATH-MALFORMED"
+
+
+@pytest.mark.parametrize("api", [1], indirect=True)
+def test_persona_metrics_are_written_with_only_one_pool_connection(api):
+    client, headers, _, url = api
+    with psycopg.connect(url) as conn:
+        conn.execute("DELETE FROM chat.llm_metrics WHERE stage='persona'")
+    response = client.post(
+        "/api/chat/v1/personas",
+        json={"genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT calls FROM chat.llm_metrics WHERE stage='persona' AND outcome='success'"
+        ).fetchone() == (1,)

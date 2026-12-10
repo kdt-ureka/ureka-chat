@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     chat_worker_poll_interval_seconds: float = Field(default=0.5, gt=0, allow_inf_nan=False)
     chat_worker_maintenance_interval_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     database_url: str = ""
+    chat_api_db_pool_size: int = Field(default=5, ge=1)
+    chat_worker_db_pool_size: int = Field(default=3, ge=1)
+    chat_db_max_overflow: int = Field(default=0, ge=0)
+    chat_db_pool_timeout_seconds: float = Field(default=3.0, gt=0, allow_inf_nan=False)
+    chat_db_pool_pre_ping: bool = True
     auth_contract_mode: str = "jwt"
     api_docs_enabled: bool = False
     jwt_public_key: str = ""

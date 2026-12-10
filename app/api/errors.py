@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException
 
 from app.errors import DomainError
@@ -54,7 +55,7 @@ async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
 
 
 async def unexpected_error(request: Request, exc: Exception | None) -> JSONResponse:
-    if isinstance(exc, (ConnectionError, OperationalError)):
+    if isinstance(exc, (ConnectionError, OperationalError, PoolTimeoutError)):
         return error_response(
             request, DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "일시적으로 사용할 수 없습니다")
         )

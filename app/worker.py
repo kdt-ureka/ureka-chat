@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.errors import MESSAGES, DomainError
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
-from app.repositories.database import database
+from app.repositories.database import database, database_pool
 from app.services.cleanup import cleanup_subject
 from app.services.idempotency import finish_key
 from app.services.paid_calls import record_rejection
@@ -308,6 +308,11 @@ async def run_sqs(app: FastAPI) -> None:
 async def main() -> None:
     from app.main import app
 
+    async with database_pool(worker=True):
+        await run_worker(app)
+
+
+async def run_worker(app: FastAPI) -> None:
     settings = get_settings()
     if settings.chat_worker_mode == "sqs":
         await run_sqs(app)

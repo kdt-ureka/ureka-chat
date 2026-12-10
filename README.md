@@ -255,3 +255,16 @@ docker compose run --build --rm \
 `clickPreference` 수신 배포를 확인한 뒤 켭니다. 켜면 회원의 채팅 추천에서만 recommend 호출 전 요약을 최대
 500ms 동안 조회합니다. 비어 있거나 유효하지 않은 요약, 조회 실패 또는 시간 초과는 요약 없이 진행합니다.
 요약은 저장하거나 로그에 남기지 않습니다.
+
+### DB 연결 풀
+
+API와 worker는 각 프로세스에서 연결을 재사용합니다. 기본 상한은 API 5개, worker 3개입니다.
+파드당 프로세스가 여러 개면 프로세스마다 상한이 적용됩니다.
+
+| 환경변수 | 기본값 |
+|---|---|
+| `CHAT_API_DB_POOL_SIZE` | 5 |
+| `CHAT_WORKER_DB_POOL_SIZE` | 3 |
+| `CHAT_DB_MAX_OVERFLOW` | 0 |
+| `CHAT_DB_POOL_TIMEOUT_SECONDS` | 3 |
+| `CHAT_DB_POOL_PRE_PING` | true |
