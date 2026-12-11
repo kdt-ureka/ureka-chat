@@ -20,12 +20,14 @@ from app.schemas.responses import (
     ConversationData,
     ConversationList,
     Envelope,
+    IgnoredContentData,
     MessageList,
     RecommendationData,
     WatchData,
 )
 from app.services.chat import accept_chat, request_state
 from app.services.history import conversation_detail, conversations, delete_conversation, messages
+from app.services.preference_events import ignore_content
 from app.services.recommendations import recommend
 from app.services.usage import get_quota
 from app.services.watch_clicks import watch_click
@@ -80,6 +82,11 @@ async def message_list(
 @router.get("/chat-requests/{chat_request_id}", response_model=Envelope[ChatStateData])
 async def state(request: Request, actor: CurrentActor, chat_request_id: UUID) -> JSONResponse:
     return envelope(request, {"chatRequest": await request_state(actor, str(chat_request_id))})
+
+
+@router.put("/users/me/ignored-contents/{content_id}", response_model=Envelope[IgnoredContentData])
+async def put_ignored_content(request: Request, actor: CurrentActor, content_id: UUID) -> JSONResponse:
+    return envelope(request, await ignore_content(request.app, actor, str(content_id)))
 
 
 @router.post("/contents/{content_id}/watch-clicks", status_code=201, response_model=Envelope[WatchData])

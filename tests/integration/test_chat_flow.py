@@ -1147,6 +1147,69 @@ def test_rating_candidate_cursor_uses_timestamp_uuid_and_member_scope(api):
     assert second["nextCursor"] is None
 
 
+@pytest.mark.parametrize("status", [None, 204, 503])
+def test_preference_events_follow_commit_and_preserve_public_success(flow, monkeypatch, caplog, status):
+    client, headers, token, url, *_ = flow
+    monkeypatch.setattr(get_settings(), "chat_preference_events_enabled", status is not None)
+    calls = []
+    original = app.state.provider_transport
+
+    def transport(request):
+        if not request.url.path.endswith("/preference-events"):
+            return original.handle_request(request)
+        event = json.loads(request.content)
+        user = jwt.decode(token(), options={"verify_signature": False})["sub"]
+        assert request.url.path == f"/internal/v1/users/{user}/preference-events"
+        with psycopg.connect(url) as conn:
+            if event["action"] == "WATCH_CLICK":
+                saved = conn.execute(
+                    "SELECT k.idempotency_id, w.last_clicked_at FROM chat.idempotency_keys k "
+                    "JOIN chat.watch_click_summaries w USING (actor_id) WHERE w.content_id=%s",
+                    (CONTENT,),
+                ).fetchone()
+                assert event["eventId"] == str(saved[0])
+                recorded = saved[1]
+            else:
+                recorded, expiry = conn.execute(
+                    "SELECT created_at, expires_at FROM chat.ignored_contents WHERE user_id=%s AND content_id=%s",
+                    (user, CONTENT),
+                ).fetchone()
+                assert expiry > recorded
+            assert event["occurredAt"] == recorded.isoformat().replace("+00:00", "Z")
+        calls.append(event)
+        return httpx.Response(status)
+
+    app.state.provider_transport = httpx.MockTransport(transport)
+    path = f"/api/chat/v1/contents/{CONTENT}/watch-clicks"
+    watch_headers = {**headers, "Idempotency-Key": str(uuid4())}
+    for _ in range(2):
+        assert client.post(path, json={"ottProviderId": OTT}, headers=watch_headers).status_code == 201
+    ignore_path = f"/api/chat/v1/users/me/ignored-contents/{CONTENT}"
+    for _ in range(2):
+        response = client.put(ignore_path, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["data"] == {"contentId": CONTENT, "ignored": True}
+    guest = str(uuid4())
+    assert (
+        client.put(
+            ignore_path, headers={"Authorization": "Bearer " + token(kind="GUEST", sub=guest, actor_id=guest)}
+        ).status_code
+        == 403
+    )
+    if status is None:
+        assert not calls
+        with psycopg.connect(url) as conn:
+            assert conn.execute("SELECT count(*) FROM chat.ignored_contents").fetchone() == (1,)
+        return
+    assert [(event["action"], event["screen"]) for event in calls] == [
+        ("WATCH_CLICK", "CONTENT_DETAIL"),
+        ("NOT_INTERESTED", "RECOMMENDATION"),
+        ("NOT_INTERESTED", "RECOMMENDATION"),
+    ]
+    assert len({event["eventId"] for event in calls}) == 3
+    assert ("Preference event delivery failed" in caplog.text) == (status == 503)
+
+
 def test_stream_reports_pool_timeout_after_acceptance(flow, monkeypatch):
     from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
