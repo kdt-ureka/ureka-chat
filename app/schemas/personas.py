@@ -1,6 +1,9 @@
 import unicodedata
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+CountryCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 
 
 class Preferences(BaseModel):
@@ -9,7 +12,9 @@ class Preferences(BaseModel):
     ottProviderIds: list[str] = Field(default_factory=list)
     eraIds: list[str] = Field(default_factory=list)
 
-    @field_validator("genreIds", "ottProviderIds", "eraIds")
+    countryCodes: list[CountryCode] = Field(default_factory=list, max_length=100)
+
+    @field_validator("genreIds", "ottProviderIds", "eraIds", "countryCodes")
     @classmethod
     def distinct(cls, values: list[str]) -> list[str]:
         if len(set(values)) != len(values):

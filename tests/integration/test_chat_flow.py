@@ -75,6 +75,10 @@ def flow(api):
                 200,
                 json={"contentId": CONTENT, "ottProviderId": OTT, "targetUrl": "https://example.com/watch"},
             )
+        if request.url.path == "/api/content/v1/catalogs" and "catalogOverrides" in result:
+            data = original.handle_request(request).json()
+            data["data"].update(result["catalogOverrides"])
+            return httpx.Response(200, json=data)
         return original.handle_request(request)
 
     app.state.provider_transport = httpx.MockTransport(transport)
@@ -1239,3 +1243,61 @@ def test_stream_reports_pool_timeout_after_acceptance(flow, monkeypatch):
     assert error["chatRequestId"] == accepted["chatRequestId"]
     assert error["code"] == "COMMON_SERVICE_UNAVAILABLE"
     assert error["quotaCharged"] is True
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_country_preferences_are_validated_saved_and_forwarded(flow, monkeypatch, enabled):
+    client, headers, _, _, result, calls = flow
+    monkeypatch.setattr(get_settings(), "chat_country_preferences_enabled", enabled)
+    era_id = str(uuid4())
+    result["catalogOverrides"] = {
+        "countries": [{"code": "KR", "label": "한국"}, {"code": "US", "label": "미국"}],
+        "eras": [{"id": era_id}],
+    }
+    base = "/api/chat/v1"
+    create_headers = {**headers, "Idempotency-Key": str(uuid4())}
+    for invalid in (["kr"], ["KR", "KR"], ["ZZ"], None):
+        rejected = client.post(
+            f"{base}/personas", headers=create_headers, json={"genreIds": GENRES, "countryCodes": invalid}
+        )
+        assert rejected.status_code == 400
+        assert rejected.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+
+    created = client.post(
+        f"{base}/personas",
+        headers=create_headers,
+        json={"genreIds": GENRES, "countryCodes": ["US", "KR"], "eraIds": [era_id]},
+    )
+    assert created.status_code == 201
+    persona = created.json()["data"]["persona"]
+    assert persona["preferences"]["countryCodes"] == ["US", "KR"]
+    path = f"{base}/personas/{persona['personaId']}"
+    prefs = {"genreIds": GENRES, "ottProviderIds": []}
+    for patch in ({"name": "새 이름"}, {"preferences": prefs}):
+        updated = client.patch(path, headers=headers, json=patch)
+        assert updated.status_code == 200
+        assert updated.json()["data"]["persona"]["preferences"]["countryCodes"] == ["US", "KR"]
+
+    saved = client.get(f"{base}/users/me/preferences", headers=headers).json()["data"]["preferences"]
+    assert saved == {**prefs, "countryCodes": ["US", "KR"], "eraIds": [era_id]}
+    response = client.post(
+        f"{base}/conversations/chat-requests",
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+        json={"conversationId": None, "text": "추천해줘"},
+    )
+    assert "event: done" in response.text
+    forwarded = calls[-1]["preferences"]
+    assert forwarded["eraIds"] == [era_id]
+    if enabled:
+        assert forwarded["countryCodes"] == ["US", "KR"]
+    else:
+        assert "countryCodes" not in forwarded
+
+    cleared = client.patch(path, headers=headers, json={"preferences": {**prefs, "countryCodes": []}})
+    assert cleared.status_code == 200
+    assert cleared.json()["data"]["persona"]["preferences"]["countryCodes"] == []
+    assert client.get(f"{base}/users/me/preferences", headers=headers).json()["data"]["preferences"] == {
+        **prefs,
+        "countryCodes": [],
+        "eraIds": [era_id],
+    }

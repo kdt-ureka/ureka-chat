@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     chat_recommend_notice_context_enabled: bool = False
     chat_click_preference_enabled: bool = False
+    chat_country_preferences_enabled: bool = False
     chat_preference_events_enabled: bool = False
     service_name: str = "ureka-chat"
     chat_worker_mode: Literal["db", "sqs"] = "db"

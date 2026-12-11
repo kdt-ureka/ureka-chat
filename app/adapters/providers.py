@@ -93,6 +93,13 @@ async def validate_preferences(app: FastAPI, preferences: Preferences | GenreInp
         genres = {x["id"] for x in catalogs["genres"] if x["contentTypeId"] in available}
         otts = {x["ottProviderId"] for x in catalogs["otts"]}
         eras = {x["id"] for x in catalogs["eras"]}
+        if isinstance(preferences, Preferences) and preferences.countryCodes:
+            countries = catalogs["countries"]
+            if not isinstance(countries, list):
+                raise TypeError("Invalid country catalog")
+            country_codes = {item["code"] for item in countries}
+            if not set(preferences.countryCodes) <= country_codes:
+                raise DomainError(400, "COMMON_INVALID_INPUT", "선호 국가를 확인해 주세요")
         if (
             not set(preferences.genreIds) <= genres
             or not set(getattr(preferences, "ottProviderIds", [])) <= otts

@@ -103,6 +103,8 @@ async def snapshot(
     preferences = {
         key: deepcopy(saved_preferences.get(key, [])) for key in ("genreIds", "ottProviderIds", "eraIds")
     }
+    if saved_preferences.get("countryCodes"):
+        preferences["countryCodes"] = deepcopy(saved_preferences["countryCodes"])
     if actor.user_id is not None:
         preferences["ottProviderIds"] = await active_ott_ids(conn, actor)
     if "genreIds" in body:
