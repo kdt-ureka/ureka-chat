@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -130,8 +131,24 @@ async def _generate(
         raise last
 
 
+async def _record_generation(stage: str, outcome: str, stats: dict, deadline: datetime) -> None:
+    budget = min(0.25, max(0, (deadline - datetime.now(timezone.utc)).total_seconds()))
+    if budget > 0:
+        try:
+            async with asyncio.timeout(budget):
+                await llm_metrics.record_call(stage, outcome, stats["attempts"], stats["usage"])
+        except TimeoutError:
+            logger.warning("LLM metrics deadline exceeded")
+
+
 async def generate(
-    app: FastAPI, stage: str, data: JsonObject, schema: type[BaseModel], deadline: datetime
+    app: FastAPI,
+    stage: str,
+    data: JsonObject,
+    schema: type[BaseModel],
+    deadline: datetime,
+    *,
+    deferred_metrics: AsyncExitStack | None = None,
 ) -> JsonObject:
     stats = {"attempts": 0, "usage": {"input": 0, "output": 0, "total": 0}}
     outcome = "failure"
@@ -140,10 +157,7 @@ async def generate(
         outcome = "success"
         return result
     finally:
-        budget = min(0.25, max(0, (deadline - datetime.now(timezone.utc)).total_seconds()))
-        if budget > 0:
-            try:
-                async with asyncio.timeout(budget):
-                    await llm_metrics.record_call(stage, outcome, stats["attempts"], stats["usage"])
-            except TimeoutError:
-                logger.warning("LLM metrics deadline exceeded")
+        if deferred_metrics is None:
+            await _record_generation(stage, outcome, stats, deadline)
+        else:
+            deferred_metrics.push_async_callback(_record_generation, stage, outcome, stats, deadline)

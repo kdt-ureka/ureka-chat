@@ -7,10 +7,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.responses import Response
 
 from app.api.routes import CurrentActor, envelope
-from app.errors import DomainError
+from app.errors import MESSAGES, DomainError
 from app.schemas.chat import ConversationChatInput, ConversationTitleInput, GenreInput, WatchInput
 from app.schemas.responses import (
     ERROR_RESPONSES,
@@ -150,6 +151,17 @@ async def chat(
         while not await request.is_disconnected():
             try:
                 status = await request_state(actor, identity)
+            except PoolTimeoutError:
+                yield event(
+                    "error",
+                    {
+                        "chatRequestId": identity,
+                        "code": "COMMON_SERVICE_UNAVAILABLE",
+                        "message": MESSAGES["COMMON_SERVICE_UNAVAILABLE"],
+                        "quotaCharged": True,
+                    },
+                )
+                return
             except DomainError:
                 yield event(
                     "error",

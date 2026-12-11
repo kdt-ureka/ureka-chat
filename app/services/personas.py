@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
@@ -83,8 +84,9 @@ async def list_personas(actor: Actor) -> JsonObject:
 async def create_persona(
     app: FastAPI, actor: Actor, body: Preferences, key: str | None
 ) -> tuple[JsonObject, int]:
+    require_member(actor)
     try:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(15), app.state.persona_creations:
             return await _create_persona(app, actor, body, key)
     except TimeoutError:
         raise DomainError(504, "AI_TIMEOUT", "") from None
@@ -93,8 +95,7 @@ async def create_persona(
 async def _create_persona(
     app: FastAPI, actor: Actor, body: Preferences, key: str | None
 ) -> tuple[JsonObject, int]:
-    require_member(actor)
-    async with database() as conn:
+    async with AsyncExitStack() as metrics, database() as conn:
         await ensure_actor(conn, actor)
         identity, existing = await begin_key(
             conn, actor, "POST /personas", "/personas", key, body.model_dump()
@@ -114,6 +115,7 @@ async def _create_persona(
             {"preferences": body.model_dump()},
             PersonaProfile,
             datetime.now(timezone.utc) + timedelta(seconds=15),
+            deferred_metrics=metrics,
         )
         if (
             any(

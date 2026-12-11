@@ -9,6 +9,7 @@ from starlette.responses import Response
 
 from app.api.errors import error_response
 from app.errors import DomainError
+from app.repositories.database import database_pool
 from app.types import JsonObject
 
 from .api.chat_routes import router as chat_router
@@ -24,19 +25,21 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    if get_settings().chat_worker_mode == "db":
-        yield
-        return
-    queue = Queue()
-    await queue.check()
-    publisher = asyncio.create_task(publish_forever(queue))
-    try:
-        yield
-    finally:
-        publisher.cancel()
-        with suppress(asyncio.CancelledError):
-            await publisher
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.persona_creations = asyncio.Semaphore(2)
+    async with database_pool():
+        if get_settings().chat_worker_mode == "db":
+            yield
+            return
+        queue = Queue()
+        await queue.check()
+        publisher = asyncio.create_task(publish_forever(queue))
+        try:
+            yield
+        finally:
+            publisher.cancel()
+            with suppress(asyncio.CancelledError):
+                await publisher
 
 
 app = FastAPI(title="Ureka Chat", version="0.1.0", lifespan=lifespan)

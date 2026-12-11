@@ -259,3 +259,16 @@ docker compose run --build --rm \
 `CHAT_PREFERENCE_EVENTS_ENABLED`의 기본값은 `false`입니다. 회원의 보러 가기·관심 없음 기록을
 content의 INT-CONTENT-004로 통지하는 설정입니다. 환경별로 content API와 프론트 추천 카드의
 `recommendationRunId` 전송을 확인한 뒤 켭니다. 통지는 chat 저장 커밋 후 최대 500ms 동안 한 번만 시도합니다.
+
+### DB 연결 풀
+
+API와 worker는 각 프로세스에서 연결을 재사용합니다. 기본 상한은 API 5개, worker 3개입니다.
+파드당 프로세스가 여러 개면 프로세스마다 상한이 적용됩니다.
+
+| 환경변수 | 기본값 |
+|---|---|
+| `CHAT_API_DB_POOL_SIZE` | 5 |
+| `CHAT_WORKER_DB_POOL_SIZE` | 3 |
+| `CHAT_DB_MAX_OVERFLOW` | 0 |
+| `CHAT_DB_POOL_TIMEOUT_SECONDS` | 3 |
+| `CHAT_DB_POOL_PRE_PING` | true |
