@@ -50,6 +50,36 @@ def test_dwell_judgment_sends_normalized_signals(monkeypatch):
     assert result.keyword.personId == "123"
 
 
+def test_dwell_judgment_sends_latest_50_opened_contents_in_order(monkeypatch):
+    content_ids = [uuid4() for _ in range(53)]
+    signals = VisitSignals(
+        openedContents=[OpenedContent(contentId=content_id, source="SEARCH") for content_id in content_ids],
+        clickedPeople=[],
+        searchCount=0,
+    )
+
+    def respond(request):
+        contents = json.loads(request.content)["openedContents"]
+        assert [item["contentId"] for item in contents] == [
+            str(content_id) for content_id in content_ids[-50:]
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "action": "NONE",
+                "reasonCode": "JUDGED",
+                "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+            },
+        )
+
+    monkeypatch.setattr(get_settings(), "internal_service_token", "test-token")
+    app = FastAPI()
+    app.state.provider_transport = httpx.MockTransport(respond)
+    result = asyncio.run(dwell_agent.request_dwell_judgment(app, signals))
+    assert result is not None
+    assert result.action == "NONE"
+
+
 @pytest.mark.parametrize("failure", ["400", "connection", "deadline", "schema"])
 def test_dwell_judgment_fails_without_retry(monkeypatch, failure):
     calls = 0

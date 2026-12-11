@@ -50,7 +50,7 @@ class VisitSignals(StrictModel):
             clicks[item.personId] = clicks.get(item.personId, 0) + item.count
 
         return {
-            "openedContents": [item.model_dump(mode="json") for item in list(opened.values())[:50]],
+            "openedContents": [item.model_dump(mode="json") for item in list(opened.values())[-50:]],
             "clickedPeople": [
                 {"personId": person_id, "count": count} for person_id, count in list(clicks.items())[:20]
             ],
