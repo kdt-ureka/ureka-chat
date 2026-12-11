@@ -27,6 +27,7 @@ async def call_provider(
     body: JsonObject | ProviderInput | None = None,
     params: list[tuple[str, str]] | None = None,
     timeout: float = 8.0,
+    allow_no_content: bool = False,
 ) -> JsonObject:
     settings = get_settings()
     if not settings.internal_service_token:
@@ -46,6 +47,8 @@ async def call_provider(
             if response.status_code == 404 and service == "content" and "/watch-links/" in path:
                 raise DomainError(404, "COMMON_NOT_FOUND", "찾을 수 없습니다")
             response.raise_for_status()
+            if allow_no_content and response.status_code == 204:
+                return {}
             data = response.json()
             if not isinstance(data, dict):
                 raise ValueError("invalid response")

@@ -173,6 +173,11 @@ class ChatStateData(PublicModel):
     chatRequest: ChatState
 
 
+class IgnoredContentData(PublicModel):
+    contentId: str
+    ignored: Literal[True]
+
+
 class WatchData(PublicModel):
     contentId: str
     ottProviderId: str

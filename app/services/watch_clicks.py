@@ -1,3 +1,4 @@
+from datetime import datetime
 from urllib.parse import urlparse
 
 from fastapi import FastAPI
@@ -9,6 +10,7 @@ from app.errors import DomainError
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.services.idempotency import begin_key, finish_key
+from app.services.preference_events import notify_preference_event
 from app.types import JsonObject
 
 
@@ -62,10 +64,12 @@ async def watch_click(
             or not urlparse(url).hostname
         ):
             raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "시청처를 확인할 수 없습니다")
-        await conn.execute(
+        occurred_at: datetime = await conn.scalar(
             text(
-                "INSERT INTO chat.watch_click_summaries(actor_id,content_id,last_ott_provider_id) VALUES (:actor,:content,:provider) "
-                "ON CONFLICT (actor_id,content_id) DO UPDATE SET last_clicked_at=CURRENT_TIMESTAMP,last_ott_provider_id=EXCLUDED.last_ott_provider_id"
+                "INSERT INTO chat.watch_click_summaries(actor_id,content_id,last_ott_provider_id,last_clicked_at) "
+                "VALUES (:actor,:content,:provider,clock_timestamp()) "
+                "ON CONFLICT (actor_id,content_id) DO UPDATE SET last_clicked_at=EXCLUDED.last_clicked_at, "
+                "last_ott_provider_id=EXCLUDED.last_ott_provider_id RETURNING last_clicked_at"
             ),
             {"actor": actor.actor_id, "content": content, "provider": provider},
         )
@@ -79,4 +83,13 @@ async def watch_click(
             )
         response = {"contentId": content, "ottProviderId": provider, "targetUrl": url, "watched": True}
         await finish_key(conn, identity, "COMPLETED", 201, response)
-        return response
+    await notify_preference_event(
+        app,
+        actor,
+        content,
+        identity,
+        occurred_at,
+        action="WATCH_CLICK",
+        screen="RECOMMENDATION" if recommendation_run else "CONTENT_DETAIL",
+    )
+    return response
