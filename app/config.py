@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     recommend_completion_reserve_seconds: float | None = Field(default=None, gt=0, lt=15, allow_inf_nan=False)
     recommend_watched_content_ids_enabled: bool = False
     recommend_base_url: str = "http://recommend:8080"
+    agent_base_url: str = "http://agent:8080"
     content_base_url: str = "http://content:8080"
 
     legacy_internal_token: str = Field(

@@ -32,7 +32,11 @@ async def call_provider(
     settings = get_settings()
     if not settings.internal_service_token:
         raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "서비스 연결을 준비 중입니다")
-    base = settings.content_base_url if service == "content" else settings.recommend_base_url
+    base = {
+        "content": settings.content_base_url,
+        "recommend": settings.recommend_base_url,
+        "agent": settings.agent_base_url,
+    }[service]
     try:
         async with httpx.AsyncClient(
             base_url=base,
