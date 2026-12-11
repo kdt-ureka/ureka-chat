@@ -25,7 +25,8 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.persona_creations = asyncio.Semaphore(2)
     async with database_pool():
         if get_settings().chat_worker_mode == "db":
             yield

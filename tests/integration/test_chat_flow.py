@@ -1145,3 +1145,34 @@ def test_rating_candidate_cursor_uses_timestamp_uuid_and_member_scope(api):
     second = client.get(path, headers=internal, params={"cursor": cursor}).json()
     assert [item["contentId"] for item in second["items"]] == ids[19:21]
     assert second["nextCursor"] is None
+
+
+def test_stream_reports_pool_timeout_after_acceptance(flow, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+
+    from app.api import chat_routes
+
+    async def pool_timeout(*_):
+        raise PoolTimeoutError("pool exhausted")
+
+    client, headers, *_ = flow
+    create_custom(flow)
+    monkeypatch.setattr(chat_routes, "request_state", pool_timeout)
+    response = client.post(
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "추천해 줘"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 200
+    events = [
+        line.removeprefix("event: ") for line in response.text.splitlines() if line.startswith("event: ")
+    ]
+    assert events == ["accepted", "error"]
+    accepted, error = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert error["chatRequestId"] == accepted["chatRequestId"]
+    assert error["code"] == "COMMON_SERVICE_UNAVAILABLE"
+    assert error["quotaCharged"] is True

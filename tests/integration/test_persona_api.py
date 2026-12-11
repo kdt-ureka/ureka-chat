@@ -243,3 +243,41 @@ def test_persona_metrics_are_written_with_only_one_pool_connection(api):
         assert conn.execute(
             "SELECT calls FROM chat.llm_metrics WHERE stage='persona' AND outcome='success'"
         ).fetchone() == (1,)
+
+
+def test_persona_limit_is_acquired_before_creation(monkeypatch):
+    import asyncio
+
+    from fastapi import FastAPI
+
+    from app.adapters.auth import Actor
+    from app.main import lifespan
+    from app.schemas.personas import Preferences
+    from app.services import personas
+
+    async def check():
+        test_app = FastAPI()
+        release = asyncio.Event()
+        two_started = asyncio.Event()
+        started = 0
+
+        async def create(*_):
+            nonlocal started
+            started += 1
+            if started == 2:
+                two_started.set()
+            await release.wait()
+            return {}, 201
+
+        monkeypatch.setattr(personas, "_create_persona", create)
+        actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+        body = Preferences(genreIds=GENRES)
+        async with lifespan(test_app), asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            for _ in range(3):
+                tasks.create_task(personas.create_persona(test_app, actor, body, str(uuid4())))
+            await two_started.wait()
+            assert started == 2
+            release.set()
+        assert started == 3
+
+    asyncio.run(check())
