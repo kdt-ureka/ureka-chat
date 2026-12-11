@@ -179,7 +179,7 @@ async def chat(
             if time.monotonic() - ping_at >= 15:
                 yield ": ping\n\n"
                 ping_at = time.monotonic()
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.5)
 
     return StreamingResponse(
         stream(),
