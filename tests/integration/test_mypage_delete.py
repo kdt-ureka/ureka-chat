@@ -61,7 +61,7 @@ def test_activity_and_empty_preferences(api):
     assert r.status_code == 200
     assert r.json()["data"] == {"watchedCount": 0}
     assert client.get(f"{BASE}/users/me/preferences", headers=headers).json()["data"] == {
-        "preferences": {"genreIds": [], "ottProviderIds": [], "eraIds": []}
+        "preferences": {"genreIds": [], "ottProviderIds": [], "eraIds": [], "countryCodes": []}
     }
     actor = jwt.decode(headers["Authorization"].split()[1], options={"verify_signature": False})["actor_id"]
     with psycopg.connect(url) as conn:
@@ -91,7 +91,7 @@ def test_patch_ott_and_next_snapshot(api):
     catalog()
     r = client.patch(f"{BASE}/users/me/preferences", headers=headers, json={"ottProviderIds": [OTT]})
     assert r.status_code == 200
-    expected = {"genreIds": GENRES, "ottProviderIds": [OTT], "eraIds": []}
+    expected = {"genreIds": GENRES, "ottProviderIds": [OTT], "eraIds": [], "countryCodes": []}
     assert r.json()["data"]["preferences"] == expected
     assert (
         client.get(f"{BASE}/users/me/preferences", headers=headers).json()["data"]["preferences"] == expected
@@ -230,11 +230,12 @@ def test_preferences_single_source_and_member_isolation(api):
             (other_claims["actor_id"], str(uuid4()), OTT),
         )
     prefs = client.get(f"{BASE}/users/me/preferences", headers=headers).json()["data"]["preferences"]
-    assert prefs == {"genreIds": GENRES, "ottProviderIds": [OTT], "eraIds": [ERA]}
+    assert prefs == {"genreIds": GENRES, "ottProviderIds": [OTT], "eraIds": [ERA], "countryCodes": []}
     assert client.get(f"{BASE}/users/me/preferences", headers=other).json()["data"]["preferences"] == {
         "genreIds": [],
         "ottProviderIds": [],
         "eraIds": [],
+        "countryCodes": [],
     }
     assert client.get(f"{BASE}/users/me/activity", headers=headers).json()["data"]["watchedCount"] == 0
 

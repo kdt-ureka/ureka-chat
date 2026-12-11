@@ -86,6 +86,7 @@ class PublicPreferences(PublicModel):
     genreIds: list[str]
     ottProviderIds: list[str]
     eraIds: list[str]
+    countryCodes: list[str]
 
 
 class Persona(PublicModel):

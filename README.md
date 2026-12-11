@@ -272,3 +272,13 @@ API와 worker는 각 프로세스에서 연결을 재사용합니다. 기본 상
 | `CHAT_DB_MAX_OVERFLOW` | 0 |
 | `CHAT_DB_POOL_TIMEOUT_SECONDS` | 3 |
 | `CHAT_DB_POOL_PRE_PING` | true |
+
+### 온보딩 선호 국가
+
+커스텀 페르소나의 `countryCodes`는 content 카탈로그의 국가 선택지로 검증합니다. 취향
+수정에서 생략하면 기존 값을 유지하고, 빈 배열을 보내면 초기화합니다. 기존 `eraIds`는
+전환 기간에 계속 받습니다.
+
+`CHAT_COUNTRY_PREFERENCES_ENABLED`는 채팅 추천의 recommend 요청에 선호 국가를 넣는
+설정이며 기본값은 `false`입니다. 환경별로 content의 국가 선택지와 recommend의 새 필드
+수신을 확인한 뒤 chat API·worker에 적용하고, 프런트의 국가 전송을 켭니다.

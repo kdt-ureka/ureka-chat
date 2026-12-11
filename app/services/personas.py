@@ -28,7 +28,11 @@ def serialize_persona(row: RowMapping) -> JsonObject:
         "type": row["kind"],
         "name": row["display_name"],
         "description": row["definition"].get("description", ""),
-        "preferences": row["definition"].get("preferences") if row["kind"] == "CUSTOM" else None,
+        "preferences": (
+            {"countryCodes": [], **row["definition"].get("preferences", {})}
+            if row["kind"] == "CUSTOM"
+            else None
+        ),
     }
 
 
@@ -97,11 +101,16 @@ async def _create_persona(
 ) -> tuple[JsonObject, int]:
     async with AsyncExitStack() as metrics, database() as conn:
         await ensure_actor(conn, actor)
+        preferences = body.model_dump()
+        # Preserve the fingerprint used before countryCodes existed for an empty selection.
+        fingerprint_body = preferences if body.countryCodes else body.model_dump(exclude={"countryCodes"})
         identity, existing = await begin_key(
-            conn, actor, "POST /personas", "/personas", key, body.model_dump()
+            conn, actor, "POST /personas", "/personas", key, fingerprint_body
         )
         if existing:
-            return existing["response_snapshot"], existing["http_status"]
+            response = existing["response_snapshot"]
+            response["persona"]["preferences"].setdefault("countryCodes", [])
+            return response, existing["http_status"]
         await validate_preferences(app, body)
         exists = await conn.scalar(
             text("SELECT 1 FROM chat.personas WHERE owner_user_id=:user"), {"user": actor.user_id}
@@ -112,7 +121,7 @@ async def _create_persona(
         profile = await generate(
             app,
             "persona",
-            {"preferences": body.model_dump()},
+            {"preferences": fingerprint_body},
             PersonaProfile,
             datetime.now(timezone.utc) + timedelta(seconds=15),
             deferred_metrics=metrics,
@@ -128,7 +137,7 @@ async def _create_persona(
         ):
             raise DomainError(502, "AI_UPSTREAM_ERROR", "페르소나를 생성하지 못했습니다")
         persona = new_id()
-        definition = {**profile, "preferences": body.model_dump()}
+        definition = {**profile, "preferences": preferences}
         await conn.execute(
             text(
                 "INSERT INTO chat.personas(persona_id,owner_actor_id,owner_user_id,kind,display_name,definition) "
@@ -178,8 +187,10 @@ async def edit_preferences(app: FastAPI, actor: Actor, identity: str, body: Pref
             }
         if body.preferences is not None:
             prefs = body.preferences.model_dump()
-            if "eraIds" not in body.preferences.model_fields_set:
-                prefs["eraIds"] = definition.get("preferences", {}).get("eraIds", [])
+            saved = definition.get("preferences", {})
+            for field in ("eraIds", "countryCodes"):
+                if field not in body.preferences.model_fields_set:
+                    prefs[field] = saved.get(field, [])
             definition["preferences"] = prefs
             await save_otts(conn, actor, prefs["ottProviderIds"])
         name = body.name if body.name is not None else persona["display_name"]

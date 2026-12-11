@@ -128,13 +128,16 @@ async def resolve_rag_result(
         excluded = (excluded & watched) | set(recent_unwatched[: 1000 - len(watched)])
     if not split_watched:
         excluded.update(watched)
+    preferences = dict(context["preferences"])
+    if genre or not settings.chat_country_preferences_enabled:
+        preferences.pop("countryCodes", None)
     body = {
         "contractVersion": "recommend-rag-v1",
         "requestId": context["requestId"],
         "deadlineAt": recommend_deadline.astimezone(KST).isoformat(),
         "requestKind": "GENRE" if genre else "CHAT",
         "query": None if genre else context["text"],
-        "preferences": context["preferences"],
+        "preferences": preferences,
         "conditions": conditions,
         "finalOverrides": snapshot.get("finalOverrides", {}),
         "previousInterpretation": previous,

@@ -23,6 +23,7 @@ async def preferences_data(conn: AsyncConnection, actor: Actor) -> JsonObject:
         "preferences": {
             "genreIds": saved.get("genreIds", []),
             "eraIds": saved.get("eraIds", []),
+            "countryCodes": saved.get("countryCodes", []),
             "ottProviderIds": await active_ott_ids(conn, actor),
         }
     }
