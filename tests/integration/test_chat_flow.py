@@ -1377,6 +1377,7 @@ def test_agent_visit_and_offer_are_idempotent_and_first_message_is_private(flow)
 
 def test_agent_judgment_counts_distinct_visits_and_replays_none(flow):
     client, headers, _, _, result, _ = flow
+    create_custom(flow)
     result["dwellResponse"] = {
         "action": "NONE",
         "reasonCode": "JUDGED",
@@ -1400,6 +1401,7 @@ def test_concurrent_agent_judgment_does_not_call_agent_twice(flow, monkeypatch):
     from app.services import dwell
 
     client, headers, *_ = flow
+    create_custom(flow)
     started, release = threading.Event(), threading.Event()
     calls = 0
 
@@ -1425,3 +1427,35 @@ def test_concurrent_agent_judgment_does_not_call_agent_twice(flow, monkeypatch):
         assert original.result().json()["data"] == {"action": "NONE"}
     assert client.post(path, headers=headers, json=body).json()["data"] == {"action": "NONE"}
     assert calls == 1
+
+
+def test_agent_judgment_without_custom_persona_does_not_call_or_count(flow):
+    client, headers, _, url, result, _ = flow
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "GENRE", "name": "스릴러"},
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    base = "/api/chat/v1"
+    path = f"{base}/agent/judgments"
+    visit_id = str(uuid4())
+    body = {"visitId": visit_id, "openedContents": [], "clickedPeople": [], "searchCount": 0}
+
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200
+    assert response.json()["data"] == {"action": "NONE"}
+    assert result.get("dwellCalls", []) == []
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT reserved_on FROM chat.agent_visits WHERE visit_id=%s", (visit_id,)
+        ).fetchone() == (None,)
+    assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 0
+
+    create_custom(flow)
+    assert client.post(path, headers=headers, json=body).json()["data"] == {"action": "NONE"}
+    assert result.get("dwellCalls", []) == []
+    new_visit = client.post(path, headers=headers, json={**body, "visitId": str(uuid4())})
+    assert new_visit.status_code == 200
+    assert new_visit.json()["data"]["action"] == "RECOMMEND"
+    assert len(result["dwellCalls"]) == 1

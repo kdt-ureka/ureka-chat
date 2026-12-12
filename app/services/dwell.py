@@ -60,9 +60,11 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
         try:
             async with conn.begin_nested():
                 await ensure_paid_calls_allowed(conn)
-            has_quota = await conn.scalar(
+            eligible = await conn.scalar(
                 text(
-                    "SELECT COALESCE((SELECT used_count < daily_limit FROM chat.daily_message_usage "
+                    "SELECT EXISTS (SELECT 1 FROM chat.personas "
+                    "WHERE owner_actor_id=:actor AND kind='CUSTOM') AND "
+                    "COALESCE((SELECT used_count < daily_limit FROM chat.daily_message_usage "
                     "WHERE actor_id=:actor AND usage_date=:date AND usage_kind='CHAT'), :has_default)"
                 ),
                 {**counts, "has_default": quota_limit(actor, "CHAT") > 0},
@@ -71,7 +73,7 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
                 text("SELECT count(*) FROM chat.agent_visits WHERE actor_id=:actor AND reserved_on=:date"),
                 counts,
             )
-            allowed = has_quota and reserved < DAILY_JUDGMENT_LIMIT
+            allowed = eligible and reserved < DAILY_JUDGMENT_LIMIT
         except DomainError:
             allowed = False
         await conn.execute(
