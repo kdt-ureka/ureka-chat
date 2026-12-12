@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.responses import Response
 
+from app.adapters.auth import require_member
 from app.api.routes import CurrentActor, envelope
 from app.errors import MESSAGES, DomainError
 from app.schemas.chat import ConversationChatInput, ConversationTitleInput, GenreInput, WatchInput
@@ -26,6 +27,7 @@ from app.schemas.responses import (
     WatchData,
 )
 from app.services.chat import accept_chat, request_state
+from app.services.dwell import VisitJudgmentInput, judge_visit
 from app.services.history import conversation_detail, conversations, delete_conversation, messages
 from app.services.preference_events import ignore_content
 from app.services.recommendations import recommend
@@ -34,6 +36,36 @@ from app.services.watch_clicks import watch_click
 from app.types import JsonObject
 
 router = APIRouter(prefix="/api/chat/v1", responses=ERROR_RESPONSES)
+
+
+@router.post("/agent/judgments", responses={202: {"description": "Judgment in progress"}})
+async def agent_judgment(request: Request, actor: CurrentActor, body: VisitJudgmentInput) -> JSONResponse:
+    result, status = await judge_visit(request.app, actor, body)
+    return envelope(request, result, status)
+
+
+@router.post(
+    "/agent/offers/{offer_id}/chat-requests",
+    response_model=Envelope[ChatReferenceData],
+    status_code=202,
+    responses={200: {"description": "Existing Agent request reference"}},
+)
+async def agent_chat(request: Request, actor: CurrentActor, offer_id: UUID) -> JSONResponse:
+    require_member(actor)
+    data, replay = await accept_chat(actor, None, str(offer_id), app=request.app, offer_id=str(offer_id))
+    if replay:
+        return envelope(request, data)
+    return envelope(
+        request,
+        {
+            "chatRequest": {
+                "chatRequestId": data["chatRequestId"],
+                "conversationId": data["conversationId"],
+                "status": "PROCESSING",
+            }
+        },
+        202,
+    )
 
 
 @router.post("/recommendations", status_code=201, response_model=Envelope[RecommendationData])

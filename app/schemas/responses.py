@@ -164,7 +164,7 @@ class ChatReferenceData(PublicModel):
 
 class ChatState(ChatReference):
     quotaCharged: bool
-    userMessageId: str
+    userMessageId: str | None
     assistantMessage: Message | None
     error: dict[str, str] | None
     createdAt: datetime

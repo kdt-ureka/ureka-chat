@@ -19,7 +19,7 @@ JUDGMENT_TIMEOUT_SECONDS = 5.0
 
 
 class OpenedContent(StrictModel):
-    contentId: UUID
+    contentId: UUID = Field(strict=False)
     source: Literal["SEARCH", "PERSON", "OTHER"]
     personId: PersonId | None = None
 
@@ -43,16 +43,20 @@ class VisitSignals(StrictModel):
     def agent_payload(self) -> dict:
         opened: dict[UUID, OpenedContent] = {}
         for item in self.openedContents:
-            opened.setdefault(item.contentId, item)
+            previous = opened.pop(item.contentId, None)
+            opened[item.contentId] = (
+                previous if previous and previous.source == "PERSON" and item.source != "PERSON" else item
+            )
 
         clicks: dict[str, int] = {}
         for item in self.clickedPeople:
-            clicks[item.personId] = clicks.get(item.personId, 0) + item.count
+            clicks[item.personId] = clicks.pop(item.personId, 0) + item.count
 
         return {
             "openedContents": [item.model_dump(mode="json") for item in list(opened.values())[-50:]],
             "clickedPeople": [
-                {"personId": person_id, "count": count} for person_id, count in list(clicks.items())[:20]
+                {"personId": person_id, "count": count}
+                for person_id, count in sorted(reversed(list(clicks.items())), key=lambda item: -item[1])[:20]
             ],
             "searchCount": self.searchCount,
         }

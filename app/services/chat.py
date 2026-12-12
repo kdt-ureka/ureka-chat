@@ -22,10 +22,14 @@ from app.types import JsonObject
 
 
 async def accept_chat(
-    actor: Actor, body: ConversationChatInput, key: str | None, *, app: FastAPI | None = None
+    actor: Actor,
+    body: ConversationChatInput | None,
+    key: str | None,
+    *,
+    app: FastAPI | None = None,
+    offer_id: str | None = None,
 ) -> tuple[JsonObject, bool]:
     require_recommendation_member(actor)
-    body_json = body.model_dump(mode="json", exclude_unset=True)
     async with database() as conn:
         await ensure_actor(conn, actor)
         persona_id = await conn.scalar(
@@ -36,13 +40,59 @@ async def accept_chat(
             raise not_found()
         persona_id = str(persona_id)
         persona = await owned_persona(conn, actor, persona_id)
+        if offer_id is not None:
+            offer = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT v.keyword, v.expires_at > clock_timestamp() AS valid, v.accepted_request_id, "
+                            "r.chat_request_id, r.conversation_id, r.status FROM chat.agent_visits v "
+                            "LEFT JOIN chat.chat_requests r ON r.chat_request_id=v.accepted_request_id "
+                            "WHERE v.offer_id=:offer AND v.actor_id=:actor"
+                        ),
+                        {"offer": offer_id, "actor": actor.actor_id},
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if offer is None:
+                raise not_found()
+            if offer["accepted_request_id"] is not None:
+                if offer["chat_request_id"] is None:
+                    raise not_found()
+                return {
+                    "chatRequest": {
+                        "chatRequestId": str(offer["chat_request_id"]),
+                        "conversationId": str(offer["conversation_id"]),
+                        "status": offer["status"],
+                    }
+                }, True
+            if not offer["valid"]:
+                raise not_found()
+            keyword = offer["keyword"]
+            name = keyword["name"]
+            query = (
+                f"영화와 TV 작품을 가리지 않고 {name} 장르 작품 추천해 줘"
+                if keyword["type"] == "GENRE"
+                else f"{name}의 출연작이나 연출작 추천해 줘"
+            )
+            body = ConversationChatInput(conversationId=None, text=query)
+        assert body is not None
+        body_json = body.model_dump(mode="json", exclude_unset=True)
+        endpoint = (
+            "POST /conversations/chat-requests" if offer_id is None else "POST /agent/offers/chat-requests"
+        )
+        path = (
+            "/conversations/chat-requests" if offer_id is None else f"/agent/offers/{offer_id}/chat-requests"
+        )
         identity, existing = await begin_key(
             conn,
             actor,
-            "POST /conversations/chat-requests",
-            "/conversations/chat-requests",
+            endpoint,
+            path,
             key,
-            body_json,
+            body_json if offer_id is None else {},
             persona_id,
             replay_processing=True,
         )
@@ -103,7 +153,7 @@ async def accept_chat(
                     "id": conversation,
                     "actor": actor.actor_id,
                     "persona": persona_id,
-                    "title": conversation_title(body.text),
+                    "title": conversation_title(body.text) if offer_id is None else "새 대화",
                 },
             )
         active = await conn.scalar(
@@ -118,18 +168,21 @@ async def accept_chat(
         snap["selectedOttProviderIds"] = selected
         snap["providerInput"]["preferences"]["ottProviderIds"] = await effective_ott_ids(app, selected)
         usage_date = await charge(conn, actor, "CHAT")
-        message, request = new_id(), new_id()
-        sequence = await conn.scalar(
-            text("SELECT COALESCE(MAX(sequence_no),0)+1 FROM chat.messages WHERE conversation_id=:id"),
-            {"id": conversation},
-        )
-        await conn.execute(
-            text(
-                "INSERT INTO chat.messages(message_id,conversation_id,sequence_no,role,content,status,completed_at) "
-                "VALUES (:id,:conversation,:sequence,'USER',:content,'COMPLETED',CURRENT_TIMESTAMP)"
-            ),
-            {"id": message, "conversation": conversation, "sequence": sequence, "content": body.text},
-        )
+        request = new_id()
+        message = None
+        if offer_id is None:
+            message = new_id()
+            sequence = await conn.scalar(
+                text("SELECT COALESCE(MAX(sequence_no),0)+1 FROM chat.messages WHERE conversation_id=:id"),
+                {"id": conversation},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO chat.messages(message_id,conversation_id,sequence_no,role,content,status,completed_at) "
+                    "VALUES (:id,:conversation,:sequence,'USER',:content,'COMPLETED',CURRENT_TIMESTAMP)"
+                ),
+                {"id": message, "conversation": conversation, "sequence": sequence, "content": body.text},
+            )
         await conn.execute(
             text(
                 "INSERT INTO chat.chat_requests(chat_request_id,actor_id,conversation_id,persona_id,user_message_id,input_snapshot,usage_date,processing_deadline_at) "
@@ -156,6 +209,11 @@ async def accept_chat(
             text("UPDATE chat.conversations SET updated_at=CURRENT_TIMESTAMP WHERE conversation_id=:id"),
             {"id": conversation},
         )
+        if offer_id is not None:
+            await conn.execute(
+                text("UPDATE chat.agent_visits SET accepted_request_id=:request WHERE offer_id=:offer"),
+                {"request": request, "offer": offer_id},
+            )
         if get_settings().chat_worker_mode == "sqs":
             await conn.execute(
                 text("INSERT INTO chat.chat_outbox(chat_request_id) VALUES (:id)"), {"id": request}
@@ -195,7 +253,7 @@ async def request_state(actor: Actor, identity: str) -> JsonObject:
         "conversationId": str(row["conversation_id"]),
         "status": row["status"],
         "quotaCharged": True,
-        "userMessageId": str(row["user_message_id"]),
+        "userMessageId": str(row["user_message_id"]) if row["user_message_id"] else None,
         "assistantMessage": assistant,
         "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None,
         "createdAt": row["created_at"].astimezone(KST).isoformat(),

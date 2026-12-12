@@ -31,6 +31,9 @@ def flow(api):
     }
 
     def transport(request):
+        if request.url.path == "/internal/v1/dwell-judgments" and "dwellResponse" in result:
+            result.setdefault("dwellCalls", []).append(json.loads(request.content))
+            return httpx.Response(200, json=result["dwellResponse"])
         if request.url.path == "/internal/v1/recommendations":
             calls.append(json.loads(request.content))
             if "contractResponse" in result:
@@ -1301,3 +1304,158 @@ def test_country_preferences_are_validated_saved_and_forwarded(flow, monkeypatch
         "countryCodes": [],
         "eraIds": [era_id],
     }
+
+
+def test_agent_visit_and_offer_are_idempotent_and_first_message_is_private(flow):
+    client, headers, token, url, result, calls = flow
+    create_custom(flow)
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "GENRE", "name": "스릴러"},
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    base = "/api/chat/v1"
+    first, second = str(uuid4()), str(uuid4())
+    body = {
+        "visitId": str(uuid4()),
+        "openedContents": [
+            {"contentId": first, "source": "PERSON", "personId": "21"},
+            {"contentId": second, "source": "SEARCH", "personId": None},
+            {"contentId": first, "source": "PERSON", "personId": "22"},
+            {"contentId": first, "source": "SEARCH", "personId": None},
+        ],
+        "clickedPeople": [{"personId": str(n), "count": 1 if n != 1 else 2} for n in range(1, 23)],
+        "searchCount": 0,
+    }
+    judgment = client.post(f"{base}/agent/judgments", headers=headers, json=body)
+    assert judgment.status_code == 200
+    offer = judgment.json()["data"]
+    assert offer["action"] == "RECOMMEND"
+    assert client.post(f"{base}/agent/judgments", headers=headers, json=body).json()["data"] == offer
+    assert len(result["dwellCalls"]) == 1
+    sent = result["dwellCalls"][0]
+    assert "visitId" not in sent
+    assert sent["openedContents"] == [
+        {"contentId": second, "source": "SEARCH", "personId": None},
+        {"contentId": first, "source": "PERSON", "personId": "22"},
+    ]
+    assert {item["personId"] for item in sent["clickedPeople"]} == {"1", *(str(n) for n in range(4, 23))}
+
+    path = f"{base}/agent/offers/{offer['offerId']}/chat-requests"
+    other = {"Authorization": "Bearer " + token(actor_id=str(uuid4()), sub=str(uuid4()))}
+    assert client.post(path, headers=other).status_code == 404
+    accepted = client.post(path, headers=headers)
+    assert accepted.status_code == 202, accepted.text
+    ref = accepted.json()["data"]["chatRequest"]
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.agent_visits SET expires_at=clock_timestamp()-interval '1 second' WHERE offer_id=%s",
+            (offer["offerId"],),
+        )
+    replay = client.post(path, headers=headers)
+    assert replay.status_code == 200
+    assert replay.json()["data"]["chatRequest"]["chatRequestId"] == ref["chatRequestId"]
+    for _ in range(100):
+        status = client.get(f"{base}/chat-requests/{ref['chatRequestId']}", headers=headers).json()["data"][
+            "chatRequest"
+        ]
+        if status["status"] != "PROCESSING":
+            break
+        threading.Event().wait(0.02)
+    assert status["status"] == "COMPLETED", status
+    assert status["userMessageId"] is None
+    assert status["assistantMessage"]["recommendation"]["items"][0]["content"]["contentId"] == CONTENT
+    assert "스릴러" in calls[-1]["query"]
+    history = client.get(f"{base}/conversations/{ref['conversationId']}/messages", headers=headers).json()[
+        "data"
+    ]
+    assert [item["role"] for item in history["items"]] == ["ASSISTANT"]
+    quota = client.get(f"{base}/message-quota", headers=headers).json()["data"]
+    assert quota["chatQuota"]["used"] == 1
+
+
+def test_agent_judgment_counts_distinct_visits_and_replays_none(flow):
+    client, headers, _, _, result, _ = flow
+    create_custom(flow)
+    result["dwellResponse"] = {
+        "action": "NONE",
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    path = "/api/chat/v1/agent/judgments"
+    for _ in range(6):
+        body = {"visitId": str(uuid4()), "openedContents": [], "clickedPeople": [], "searchCount": 0}
+        for _ in range(2):
+            response = client.post(path, headers=headers, json=body)
+            assert response.status_code == 200, response.text
+            assert response.json()["data"] == {"action": "NONE"}
+    assert len(result["dwellCalls"]) == 5
+    quota = client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]
+    assert quota["chatQuota"]["used"] == 0
+
+
+def test_concurrent_agent_judgment_does_not_call_agent_twice(flow, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services import dwell
+
+    client, headers, *_ = flow
+    create_custom(flow)
+    started, release = threading.Event(), threading.Event()
+    calls = 0
+
+    async def delayed_judgment(*_):
+        nonlocal calls
+        calls += 1
+        started.set()
+        assert await asyncio.to_thread(release.wait, 4)
+        return None
+
+    monkeypatch.setattr(dwell, "request_dwell_judgment", delayed_judgment)
+    path = "/api/chat/v1/agent/judgments"
+    body = {"visitId": str(uuid4()), "openedContents": [], "clickedPeople": [], "searchCount": 0}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        original = executor.submit(client.post, path, headers=headers, json=body)
+        try:
+            assert started.wait(4)
+            duplicate = client.post(path, headers=headers, json=body)
+            assert duplicate.status_code == 202
+            assert duplicate.json()["data"] == {"status": "PROCESSING"}
+        finally:
+            release.set()
+        assert original.result().json()["data"] == {"action": "NONE"}
+    assert client.post(path, headers=headers, json=body).json()["data"] == {"action": "NONE"}
+    assert calls == 1
+
+
+def test_agent_judgment_without_custom_persona_does_not_call_or_count(flow):
+    client, headers, _, url, result, _ = flow
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "GENRE", "name": "스릴러"},
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    base = "/api/chat/v1"
+    path = f"{base}/agent/judgments"
+    visit_id = str(uuid4())
+    body = {"visitId": visit_id, "openedContents": [], "clickedPeople": [], "searchCount": 0}
+
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200
+    assert response.json()["data"] == {"action": "NONE"}
+    assert result.get("dwellCalls", []) == []
+    with psycopg.connect(url) as conn:
+        assert conn.execute(
+            "SELECT reserved_on FROM chat.agent_visits WHERE visit_id=%s", (visit_id,)
+        ).fetchone() == (None,)
+    assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 0
+
+    create_custom(flow)
+    assert client.post(path, headers=headers, json=body).json()["data"] == {"action": "NONE"}
+    assert result.get("dwellCalls", []) == []
+    new_visit = client.post(path, headers=headers, json={**body, "visitId": str(uuid4())})
+    assert new_visit.status_code == 200
+    assert new_visit.json()["data"]["action"] == "RECOMMEND"
+    assert len(result["dwellCalls"]) == 1

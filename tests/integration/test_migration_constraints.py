@@ -8,11 +8,12 @@ def test_migration_provides_business_tables_and_operational_metrics():
     url = os.environ["TEST_DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:")
     with psycopg.connect(url) as connection:
         tables = connection.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'chat'").fetchall()
-    assert len(tables) == 21, "AC-T02-PROTECTED"
+    assert len(tables) == 22, "AC-T02-PROTECTED"
     assert {
         "guest_genre_budget",
         "paid_call_control",
         "paid_call_rejections",
+        "agent_visits",
         "chat_outbox",
         "sqs_metrics",
         "recommendation_watch_clicks",

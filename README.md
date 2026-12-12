@@ -282,3 +282,13 @@ API와 worker는 각 프로세스에서 연결을 재사용합니다. 기본 상
 `CHAT_COUNTRY_PREFERENCES_ENABLED`는 채팅 추천의 recommend 요청에 선호 국가를 넣는
 설정이며 기본값은 `false`입니다. 환경별로 content의 국가 선택지와 recommend의 새 필드
 수신을 확인한 뒤 chat API·worker에 적용하고, 프런트의 국가 전송을 켭니다.
+
+### 체류시간 Agent 브라우저 API
+
+API-CHAT-018은 방문별 판단을 예약하고 `AGENT_BASE_URL`의 INT-AGENT-001을 호출합니다.
+API-CHAT-019는 제안을 접수하며 API-CHAT-015로 결과를 조회합니다. 첫 Agent 요청에는
+공개 사용자 메시지가 없어 상태 조회의 `userMessageId`가 `null`입니다.
+
+브라우저 연동을 켜기 전에 `0007_agent_browser` 마이그레이션을 먼저 적용하고 chat API와
+worker를 교체합니다. API에서 Agent 주소와 내부 토큰으로 통신할 수 있는지 확인합니다.
+마이그레이션을 되돌리려면 먼저 공개 사용자 메시지 없이 만든 요청이 없는지 확인해야 합니다.
