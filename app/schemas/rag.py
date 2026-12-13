@@ -108,6 +108,12 @@ class Filters(StrictModel):
         return self
 
 
+def is_search_interpretation(intent: object, query: object) -> bool:
+    return intent in ("recommend", "refine") or (
+        intent == "title_search" and isinstance(query, str) and bool(query.strip())
+    )
+
+
 class RagInterpretation(StrictModel):
     schemaVersion: Literal["interpretation-v1"]
     intent: Literal["recommend", "refine", "clarify", "title_search", "out_of_scope"]
@@ -230,8 +236,9 @@ class RagResponse(StrictModel):
         if self.responseType != "CONDITION_NOTICE" and self.metadata.ignoredConditions and not self.notice:
             raise ValueError("Ignored runtime requires a policy notice")
         kind, intent = self.responseType, self.interpretation.intent
+        search_intent = is_search_interpretation(intent, self.interpretation.semanticQuery)
         if kind == "RECOMMEND":
-            if self.recommendations is None or intent not in {"recommend", "refine"}:
+            if self.recommendations is None or not search_intent:
                 raise ValueError("Invalid recommendation branch")
             count = len(self.recommendations)
             canonical_ids([x.contentId for x in self.recommendations])
@@ -274,7 +281,7 @@ class RagResponse(StrictModel):
                     raise ValueError("Invalid clarification")
             elif kind == "CONDITION_NOTICE":
                 if (
-                    intent not in {"recommend", "refine"}
+                    not search_intent
                     or self.notice is not None
                     or self.aiGenerated
                     or set(self.metadata.execution) != {"interpret"}

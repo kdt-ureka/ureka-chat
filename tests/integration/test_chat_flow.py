@@ -1459,3 +1459,53 @@ def test_agent_judgment_without_custom_persona_does_not_call_or_count(flow):
     assert new_visit.status_code == 200
     assert new_visit.json()["data"]["action"] == "RECOMMEND"
     assert len(result["dwellCalls"]) == 1
+
+
+def test_plot_search_restores_notice_and_keeps_conversation_exclusion(flow, notice_flag):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    notice = condition_notice("TV_RUNTIME_UNSUPPORTED", filters={"media": "tv", "runtimeMax": 30})
+    notice["interpretation"].update(intent="title_search", semanticQuery="무전기로 사건을 푸는 형사")
+    result["contractResponse"] = notice
+    _, state = send_chat(flow, persona, "30분 이내 TV 작품이었어")
+    assert "시간 조건을 빼고" in state["assistantMessage"]["text"]
+
+    found = rag_response([{"contentId": CONTENT, "reason": "형사가 무전기로 사건을 풀어요."}])
+    found["interpretation"].update(intent="title_search", semanticQuery="무전기로 사건을 푸는 형사")
+    result["contractResponse"] = found
+    _, state = send_chat(flow, persona, "시간 조건은 빼줘")
+    assert calls[-1]["previousInterpretation"] == notice["interpretation"]
+    assert calls[-1]["previousConditionNoticeCode"] == "TV_RUNTIME_UNSUPPORTED"
+    assert state["assistantMessage"]["text"].startswith("말씀하신 줄거리와 비슷한 작품을 찾았어요.")
+    assert state["assistantMessage"]["recommendation"]["items"][0]["content"]["contentId"] == CONTENT
+
+    empty = rag_response()
+    empty["interpretation"] = found["interpretation"]
+    result["contractResponse"] = empty
+    _, state = send_chat(flow, persona, "다른 3개 보기")
+    assert calls[-1]["previousInterpretation"] == found["interpretation"]
+    assert calls[-1]["excludedContentIds"] == [CONTENT]
+    assert state["assistantMessage"]["text"].startswith("조건에 맞는 작품을 찾지 못했어요.")
+
+
+def test_plot_search_change_notices_restore_last_applied_state(flow, notice_flag):
+    _, _, _, _, result, calls = flow
+    persona = create_custom(flow)
+    applied = rag_response()
+    applied["interpretation"].update(intent="title_search", semanticQuery="무전기로 사건을 푸는 형사")
+    result["contractResponse"] = applied
+    send_chat(flow, persona, "무전기로 사건을 푸는 작품 뭐였지")
+
+    for code in ("CONDITION_LIMIT_EXCEEDED", "CONDITION_TARGET_UNSPECIFIED"):
+        notice = condition_notice(code)
+        notice["interpretation"] = applied["interpretation"]
+        result["contractResponse"] = notice
+        response, _ = send_chat(flow, persona, "그 조건은 빼줘")
+        assert "event: done" in response.text
+
+    result["contractResponse"] = rag_response()
+    response, _ = send_chat(flow, persona, "예능 추천해줘")
+    assert "event: done" in response.text
+    assert calls[-1]["previousInterpretation"] == applied["interpretation"]
+    assert calls[-1]["previousChangeNotApplied"] is True
+    assert "previousConditionNoticeCode" not in calls[-1]

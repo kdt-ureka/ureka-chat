@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.adapters.auth import Actor
 from app.errors import invalid
 from app.repositories.preferences import active_ott_ids
-from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES
+from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES, is_search_interpretation
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
@@ -131,7 +131,9 @@ async def snapshot(
         latest_id, restored_id = history["latest_id"], history["restored_id"]
         restored_code = history["restored_code"]
         if history["latest_code"] in CHANGE_NOTICE_CODES:
-            if previous_interpretation.get("intent") in {"recommend", "refine"}:
+            if is_search_interpretation(
+                previous_interpretation.get("intent"), previous_interpretation.get("semanticQuery")
+            ):
                 result["previousChangeNotApplied"] = True
         elif latest_id == restored_id and restored_code in UNSUPPORTED_NOTICE_CODES:
             result["previousConditionNoticeCode"] = restored_code

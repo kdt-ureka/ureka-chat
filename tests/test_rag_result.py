@@ -631,3 +631,69 @@ def test_click_preference_is_optional_and_validated(setup, monkeypatch, case, fo
     else:
         assert "clickPreference" not in body
     assert "clickPreference" not in snap["providerInput"]
+
+
+@pytest.mark.parametrize("case", ["empty_query", "genre", "watched_filter"])
+def test_plot_search_rejects_invalid_response(setup, case):
+    app, _, snap, response = setup
+    response.update(rag_response())
+    response["interpretation"].update(intent="title_search", semanticQuery="무전기로 사건을 풀어요")
+    if case == "empty_query":
+        response["interpretation"]["semanticQuery"] = " "
+    elif case == "genre":
+        snap["requestKind"] = "GENRE"
+    else:
+        response["interpretation"]["effectiveConditions"] = {"excludeWatched": True}
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(resolve_result(app, snap))
+    assert exc.value.status == 502
+
+
+def test_title_only_unavailable_still_accepts_empty_semantic_query(setup):
+    app, _, snap, response = setup
+    response["interpretation"]["intent"] = "title_search"
+    response["messageCode"] = "TITLE_SEARCH_UNAVAILABLE"
+    result, cards = asyncio.run(resolve_result(app, snap))
+    assert cards is None
+    assert result["replyText"].startswith("제목으로 작품을 찾는 기능은 아직 준비 중이에요.")
+
+
+def test_plot_search_keeps_watched_work_but_excludes_already_shown_work(setup, watched_db, monkeypatch):
+    from app.adapters.auth import Actor
+
+    app, calls, snap, response = setup
+    _, watched = watched_db
+    watched_work = str(uuid4())
+    watched.append(watched_work)
+    shown_work = str(uuid4())
+    snap["screenConditions"] = {"excludeWatched": True}
+    snap["finalOverrides"] = {"excludeWatched": True}
+    snap["providerInput"]["excludedContentIds"] = [shown_work]
+    monkeypatch.setattr(get_settings(), "recommend_watched_content_ids_enabled", True)
+
+    picks = [{"contentId": work, "reason": "설명과 맞아요."} for work in [watched_work, shown_work]]
+    response.update(rag_response(picks))
+    response["interpretation"].update(intent="title_search", semanticQuery="무전기로 사건을 푸는 형사")
+    original = app.state.provider_transport
+
+    def transport(request):
+        if request.url.path == "/internal/v1/contents":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"content": {"contentId": work, "title": "작품"}, "watchProviders": []}
+                        for work in (watched_work, shown_work)
+                    ]
+                },
+            )
+        return original.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(transport)
+    actor = Actor(str(uuid4()), "MEMBER", str(uuid4()), None)
+    result, cards = asyncio.run(resolve_result(app, snap, actor=actor))
+    body = json.loads(calls[0].content)
+    assert body["watchedContentIds"] == [watched_work]
+    assert body["excludedContentIds"] == [shown_work]
+    assert [card["content"]["contentId"] for card in cards] == [watched_work]
+    assert result["replyText"].startswith("말씀하신 줄거리와 비슷한 작품을 찾았어요.")
