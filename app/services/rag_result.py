@@ -21,6 +21,7 @@ from app.schemas.rag import (
     ClickPreference,
     RagInterpretation,
     RagResponse,
+    is_search_interpretation,
 )
 from app.schemas.responses import Card
 from app.services.paid_calls import check_paid_call_start
@@ -30,6 +31,7 @@ from app.types import InputSnapshot, JsonObject
 M1 = "조건에 맞는 작품을 찾지 못했어요."
 M5 = "요청 조건에 가까운 작품이에요."
 M3 = "콘텐츠 추천을 찾아 드리는 일만 할 수 있어요. 어떤 기분이나 상황인지 알려주세요."
+PLOT_FOUND = "말씀하신 줄거리와 비슷한 작품을 찾았어요."
 TITLE_UNAVAILABLE = "제목으로 작품을 찾는 기능은 아직 준비 중이에요. 원하는 분위기나 조건을 알려주세요."
 
 CONDITION_NOTICE_TEXT = {
@@ -148,7 +150,9 @@ async def resolve_rag_result(
         body["watchedContentIds"] = sorted(confirmed_watched)
     if settings.chat_recommend_notice_context_enabled and not genre:
         notice_code = snapshot.get("previousConditionNoticeCode")
-        if previous is not None and previous.get("intent") in {"recommend", "refine"}:
+        if previous is not None and is_search_interpretation(
+            previous.get("intent"), previous.get("semanticQuery")
+        ):
             if snapshot.get("previousChangeNotApplied") is True:
                 body["previousChangeNotApplied"] = True
             elif notice_code in UNSUPPORTED_NOTICE_CODES:
@@ -181,9 +185,12 @@ async def resolve_rag_result(
         response = RagResponse.model_validate(raw)
     except (ValidationError, ValueError, RecursionError):
         raise bad_response() from None
-    if genre and response.responseType == "CONDITION_NOTICE":
-        raise bad_response()
     state = response.interpretation.model_dump(exclude_unset=True)
+    plot_search = response.responseType == "RECOMMEND" and state["intent"] == "title_search"
+    if genre and (response.responseType == "CONDITION_NOTICE" or plot_search):
+        raise bad_response()
+    if plot_search and "excludeWatched" in state["effectiveConditions"]:
+        raise bad_response()
     code = response.messageCode
     if code in CHANGE_NOTICE_CODES:
         if previous is None or state != previous:
@@ -253,7 +260,12 @@ async def resolve_rag_result(
     elif response.responseType == "CLARIFY":
         reply = response.notice
     else:
-        reply = (M5 if response.messageCode == "M5" else "조건에 맞는 작품을 골랐어요.") if cards else M1
+        reply = M1
+        if cards:
+            if plot_search:
+                reply = PLOT_FOUND
+            else:
+                reply = M5 if response.messageCode == "M5" else "조건에 맞는 작품을 골랐어요."
         if response.notice:
             reply += " " + response.notice
         if cards is not None and len(cards) < len(response.recommendations or []):
