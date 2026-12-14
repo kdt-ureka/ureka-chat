@@ -10,6 +10,7 @@ import pytest
 
 from app.config import get_settings
 from app.main import app
+from app.repositories.database import _engines
 from tests.integration.test_persona_api import GENRES, SYSTEM
 from tests.rag_fixtures import condition_notice, rag_response
 
@@ -123,6 +124,27 @@ def create_custom(flow):
     )
     assert response.status_code == 201
     return response.json()["data"]["persona"]["personaId"]
+
+
+def test_genre_checks_catalog_without_holding_db_connection(flow):
+    client, headers, _, _, _, _ = flow
+    transport = app.state.provider_transport
+    catalog_checks = []
+
+    def checked(request):
+        if request.url.path == "/api/content/v1/catalogs":
+            pool = _engines[asyncio.get_running_loop()].pool
+            catalog_checks.append(pool.checkedout())
+        return transport.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(checked)
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES, "conditions": {"genreIds": GENRES}},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201, response.text
+    assert len(catalog_checks) >= 2 and set(catalog_checks) == {0}
 
 
 def test_genre_recommendation(flow):
@@ -1440,6 +1462,27 @@ def test_agent_person_stays_private_and_restores_original_name(flow, monkeypatch
     assert followup.status_code == 200 and "event: done" in followup.text, followup.text
     assert "person" not in calls[1]
     assert calls[1]["previousInterpretation"] == interpretation
+
+
+@pytest.mark.parametrize(
+    "name,person_id", [(" 배우", "123"), ("배우 ", "123"), ("가" * 101, "123"), ("배우", "1" * 19)]
+)
+def test_agent_rejects_unusable_person_without_issuing_offer(flow, name, person_id):
+    client, headers, _, _, result, _ = flow
+    create_custom(flow)
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "PERSON", "name": name, "personId": person_id},
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    path = "/api/chat/v1/agent/judgments"
+    visit = {"visitId": str(uuid4()), "openedContents": [], "clickedPeople": [], "searchCount": 0}
+    for _ in range(2):
+        response = client.post(path, headers=headers, json=visit)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == {"action": "NONE"}
+    assert len(result["dwellCalls"]) == 1
 
 
 def test_agent_judgment_counts_distinct_visits_and_replays_none(flow):

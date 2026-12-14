@@ -9,7 +9,7 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from app.adapters.providers import call_provider
 from app.errors import DomainError
-from app.schemas.rag import StrictModel
+from app.schemas.rag import PersonRef, StrictModel
 
 PersonId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]*$")]
 NonemptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -73,8 +73,8 @@ class JudgmentKeyword(StrictModel):
             raise ValueError("Keyword name must not be blank")
         if self.type == "GENRE":
             self.name = self.name.strip()
-        if self.type == "PERSON" and self.personId is None:
-            raise ValueError("PERSON requires personId")
+        if self.type == "PERSON":
+            PersonRef(personId=self.personId, name=self.name)
         if self.type == "GENRE" and "personId" in self.model_fields_set:
             raise ValueError("GENRE must omit personId")
         return self

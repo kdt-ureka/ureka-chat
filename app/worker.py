@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.exc import DisconnectionError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.adapters.auth import Actor
 from app.config import get_settings
@@ -329,7 +330,7 @@ async def run_worker(app: FastAPI) -> None:
                 next_maintenance = clock() + settings.chat_worker_maintenance_interval_seconds
             stage = "poll"
             busy = await run_once(app)
-        except (OperationalError, DisconnectionError, gaierror) as exc:
+        except (OperationalError, DisconnectionError, PoolTimeoutError, gaierror) as exc:
             consecutive_failures += 1
             logging.getLogger(__name__).warning(
                 "DB worker connection failed during %s (%s); consecutive_failures=%d; retrying in %g seconds",
