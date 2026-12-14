@@ -146,6 +146,9 @@ async def resolve_rag_result(
         "excludedContentIds": sorted(excluded),
         "targetCount": 3,
     }
+    person = snapshot.get("agentPerson")
+    if settings.chat_agent_person_enabled and not genre and previous is None and person is not None:
+        body["person"] = person
     if split_watched and confirmed_watched is not None:
         body["watchedContentIds"] = sorted(confirmed_watched)
     if settings.chat_recommend_notice_context_enabled and not genre:

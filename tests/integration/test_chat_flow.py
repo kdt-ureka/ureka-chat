@@ -1375,6 +1375,73 @@ def test_agent_visit_and_offer_are_idempotent_and_first_message_is_private(flow)
     assert quota["chatQuota"]["used"] == 1
 
 
+@pytest.mark.parametrize("enabled,legacy", [(True, False), (False, False), (True, True)])
+def test_agent_person_stays_private_and_restores_original_name(flow, monkeypatch, enabled, legacy):
+    client, headers, _, url, result, calls = flow
+    monkeypatch.setenv("CHAT_AGENT_PERSON_ENABLED", str(enabled))
+    get_settings.cache_clear()
+    create_custom(flow)
+    name = "Michael Pare\u0301"
+    person = {"personId": "123", "name": name}
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "PERSON", **person},
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    response = rag_response([{"contentId": CONTENT, "reason": "취향에 맞아요"}])
+    interpretation = response["interpretation"]
+    if enabled and not legacy:
+        interpretation["filters"] = {"people": [name], "personRefs": [person]}
+        interpretation["conditionSources"] = {
+            "filters.people": "CURRENT_TEXT",
+            "filters.personRefs": "CURRENT_TEXT",
+        }
+        result["contractResponse"] = response
+
+    base = "/api/chat/v1"
+    path = f"{base}/agent/judgments"
+    visit = {"visitId": str(uuid4()), "openedContents": [], "clickedPeople": [], "searchCount": 0}
+    offer = client.post(path, headers=headers, json=visit).json()["data"]
+    assert offer["keyword"] == {"type": "PERSON", "name": name}
+    if legacy:
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "UPDATE chat.agent_visits SET keyword=keyword-'personId' WHERE offer_id=%s",
+                (offer["offerId"],),
+            )
+    assert client.post(path, headers=headers, json=visit).json()["data"] == offer
+
+    accepted = client.post(f"{base}/agent/offers/{offer['offerId']}/chat-requests", headers=headers)
+    assert accepted.status_code == 202, accepted.text
+    ref = accepted.json()["data"]["chatRequest"]
+    for _ in range(100):
+        status = client.get(f"{base}/chat-requests/{ref['chatRequestId']}", headers=headers).json()["data"][
+            "chatRequest"
+        ]
+        if status["status"] != "PROCESSING":
+            break
+        threading.Event().wait(0.02)
+    assert status["status"] == "COMPLETED", status
+    assert "personId" not in json.dumps(status)
+    assert calls[0]["query"] == "Michael Paré의 출연작이나 연출작 추천해 줘"
+    if not enabled or legacy:
+        assert "person" not in calls[0]
+        return
+    assert calls[0]["person"] == person
+    monkeypatch.setenv("CHAT_AGENT_PERSON_ENABLED", "false")
+    get_settings.cache_clear()
+
+    followup = client.post(
+        f"{base}/conversations/chat-requests",
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+        json={"conversationId": ref["conversationId"], "text": "다른 거 보여줘"},
+    )
+    assert followup.status_code == 200 and "event: done" in followup.text, followup.text
+    assert "person" not in calls[1]
+    assert calls[1]["previousInterpretation"] == interpretation
+
+
 def test_agent_judgment_counts_distinct_visits_and_replays_none(flow):
     client, headers, _, _, result, _ = flow
     create_custom(flow)

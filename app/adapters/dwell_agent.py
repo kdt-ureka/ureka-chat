@@ -64,11 +64,15 @@ class VisitSignals(StrictModel):
 
 class JudgmentKeyword(StrictModel):
     type: Literal["GENRE", "PERSON"]
-    name: NonemptyText
+    name: str
     personId: PersonId | None = None
 
     @model_validator(mode="after")
     def validate_type(self) -> Self:
+        if not self.name.strip():
+            raise ValueError("Keyword name must not be blank")
+        if self.type == "GENRE":
+            self.name = self.name.strip()
         if self.type == "PERSON" and self.personId is None:
             raise ValueError("PERSON requires personId")
         if self.type == "GENRE" and "personId" in self.model_fields_set:

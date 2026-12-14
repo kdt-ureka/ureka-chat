@@ -158,3 +158,22 @@ def test_invalid_country_or_language_exclusions_are_rejected(filters):
     payload = rag_response()
     payload["interpretation"]["filters"] = filters
     assert rejected(payload)
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        None,
+        [],
+        [{"personId": "0123", "name": "Michael Paré"}],
+        [{"personId": "123", "name": " Michael Paré"}],
+        [{"personId": "123", "name": "Michael Pare\u0301"}],
+        [{"personId": "123", "name": "Michael Paré"}, {"personId": "124", "name": "Michael Paré"}],
+        [{"personId": "123", "name": "Michael Paré"}, {"personId": "123", "name": "Tom Hanks"}],
+    ],
+)
+def test_person_refs_reject_invalid_pairs(refs):
+    payload = rag_response([])
+    payload["interpretation"]["filters"] = {"people": ["Michael Paré", "Tom Hanks"], "personRefs": refs}
+    payload["interpretation"]["conditionSources"] = {"filters.personRefs": "CURRENT_TEXT"}
+    assert rejected(payload)

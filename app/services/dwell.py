@@ -19,6 +19,10 @@ from app.types import JsonObject
 DAILY_JUDGMENT_LIMIT = 5
 
 
+def public_keyword(keyword: JsonObject) -> JsonObject:
+    return {"type": keyword["type"], "name": keyword["name"]}
+
+
 class VisitJudgmentInput(VisitSignals):
     visitId: UUID = Field(strict=False)
 
@@ -50,7 +54,7 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
                     "action": "RECOMMEND",
                     "offerId": str(existing["offer_id"]),
                     "expiresAt": existing["expires_at"].isoformat(),
-                    "keyword": existing["keyword"],
+                    "keyword": public_keyword(existing["keyword"]),
                 }, 200
             return {"action": "NONE"}, 200
 
@@ -89,7 +93,7 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
     judgment = await request_dwell_judgment(app, body)
     keyword = None
     if judgment is not None and judgment.keyword is not None:
-        keyword = {"type": judgment.keyword.type, "name": judgment.keyword.name}
+        keyword = judgment.keyword.model_dump(exclude_none=True)
     async with database() as conn:
         await ensure_actor(conn, actor)
         if keyword is None:
@@ -116,5 +120,5 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
         "action": "RECOMMEND",
         "offerId": offer,
         "expiresAt": expires.astimezone(timezone.utc).isoformat(),
-        "keyword": keyword,
+        "keyword": public_keyword(keyword),
     }, 200

@@ -40,6 +40,7 @@ async def accept_chat(
             raise not_found()
         persona_id = str(persona_id)
         persona = await owned_persona(conn, actor, persona_id)
+        agent_person = None
         if offer_id is not None:
             offer = (
                 (
@@ -72,6 +73,8 @@ async def accept_chat(
                 raise not_found()
             keyword = offer["keyword"]
             name = keyword["name"]
+            if keyword["type"] == "PERSON" and keyword.get("personId") is not None:
+                agent_person = {"personId": keyword["personId"], "name": name}
             query = (
                 f"영화와 TV 작품을 가리지 않고 {name} 장르 작품 추천해 줘"
                 if keyword["type"] == "GENRE"
@@ -163,6 +166,8 @@ async def accept_chat(
         if active:
             raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변을 생성 중입니다")
         snap = await snapshot(conn, actor, persona, body=body_json, conversation=conversation)
+        if agent_person is not None:
+            snap["agentPerson"] = agent_person
         snap["idempotencyId"] = identity
         selected = snap["providerInput"]["preferences"].get("ottProviderIds", [])
         snap["selectedOttProviderIds"] = selected
