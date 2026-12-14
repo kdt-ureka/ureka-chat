@@ -89,7 +89,7 @@ async def call_provider(
         raise DomainError(502 if service == "recommend" else 503, code, "잘못된 서비스 응답입니다") from None
 
 
-async def validate_preferences(app: FastAPI, preferences: Preferences | GenreInput) -> None:
+async def validate_preferences(app: FastAPI, preferences: Preferences | GenreInput) -> dict:
     result = await call_provider(app, "content", "GET", "/api/content/v1/catalogs")
     try:
         catalogs = result["data"]
@@ -112,6 +112,8 @@ async def validate_preferences(app: FastAPI, preferences: Preferences | GenreInp
             raise DomainError(400, "COMMON_INVALID_INPUT", "선택 항목을 확인해 주세요")
     except (KeyError, TypeError):
         raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "선택 목록을 불러올 수 없습니다") from None
+
+    return catalogs
 
 
 async def validate_conditions(app: FastAPI, body: GenreInput | ChatInput) -> None:
@@ -143,6 +145,14 @@ async def effective_ott_ids(app: FastAPI, selected: list[str]) -> list[str]:
     if not selected:
         return []
     response = await call_provider(app, "content", "GET", "/api/content/v1/catalogs")
+    try:
+        valid = supported_ott_ids(response["data"])
+        return [x for x in selected if x in valid]
+    except (KeyError, TypeError, AttributeError):
+        raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "선택 목록을 불러올 수 없습니다") from None
+
+
+def supported_ott_ids(catalogs: dict) -> set[str]:
     supported = {
         "넷플릭스",
         "티빙",
@@ -156,9 +166,6 @@ async def effective_ott_ids(app: FastAPI, selected: list[str]) -> list[str]:
         "disney+",
     }
     try:
-        valid = {
-            x["ottProviderId"] for x in response["data"]["otts"] if x["label"].strip().casefold() in supported
-        }
-        return [x for x in selected if x in valid]
-    except (KeyError, TypeError):
+        return {x["ottProviderId"] for x in catalogs["otts"] if x["label"].strip().casefold() in supported}
+    except (KeyError, TypeError, AttributeError):
         raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "선택 목록을 불러올 수 없습니다") from None

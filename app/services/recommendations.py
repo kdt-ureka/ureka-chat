@@ -4,16 +4,17 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 
 from app.adapters.auth import Actor, require_recommendation_member
-from app.adapters.providers import effective_ott_ids, validate_conditions, validate_preferences
+from app.adapters.providers import supported_ott_ids, validate_conditions, validate_preferences
 from app.errors import DomainError
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.schemas.chat import GenreInput
 from app.services.context import snapshot
-from app.services.idempotency import begin_key, finish_key
+from app.services.idempotency import begin_key, find_replay, finish_key
 from app.services.paid_calls import ensure_paid_calls_allowed
 from app.services.personas import owned_persona
 from app.services.results import resolve_result, save_result
@@ -22,48 +23,60 @@ from app.services.usage import charge, charge_guest_budget
 from app.types import JsonObject
 
 
+def _replay(existing: RowMapping) -> JsonObject:
+    if existing["status"] == "FAILED":
+        error = (existing["response_snapshot"] or {}).get("error", {})
+        raise DomainError(
+            existing["http_status"],
+            error.get("code", "COMMON_SERVICE_UNAVAILABLE"),
+            error.get("message", "추천 요청이 실패했습니다"),
+        )
+    return stored_response(existing["response_snapshot"])
+
+
 async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | None) -> JsonObject:
     require_recommendation_member(actor)
     started = datetime.now(timezone.utc)
+    endpoint = "POST /recommendations"
+    path = "/recommendations"
+    payload = body.model_dump(exclude_unset=True)
+    async with database() as conn:
+        await ensure_actor(conn, actor)
+        await owned_persona(conn, actor, body.personaId)
+        existing = await find_replay(conn, actor, endpoint, path, key, payload)
+        if existing is not None:
+            return _replay(existing)
+        await ensure_paid_calls_allowed(conn)
+
+    catalogs = await validate_preferences(app, body)
+    await validate_conditions(app, body)
+    final_genres = body.finalOverrides.genreIds
+    if final_genres is not None and len(final_genres) < 3:
+        raise DomainError(400, "COMMON_INVALID_INPUT", "장르를 3개 이상 선택해 주세요")
+
     async with database() as conn:
         await ensure_actor(conn, actor)
         persona = await owned_persona(conn, actor, body.personaId)
-        identity, existing = await begin_key(
-            conn,
-            actor,
-            "POST /recommendations",
-            "/recommendations",
-            key,
-            body.model_dump(exclude_unset=True),
-            body.personaId,
-        )
-        if existing:
-            if existing["status"] == "FAILED":
-                error = (existing["response_snapshot"] or {}).get("error", {})
-                raise DomainError(
-                    existing["http_status"],
-                    error.get("code", "COMMON_SERVICE_UNAVAILABLE"),
-                    error.get("message", "추천 요청이 실패했습니다"),
-                )
-            return stored_response(existing["response_snapshot"])
+        identity, existing = await begin_key(conn, actor, endpoint, path, key, payload, body.personaId)
+        if existing is not None:
+            return _replay(existing)
         await ensure_paid_calls_allowed(conn)
-        await validate_preferences(app, body)
-        await validate_conditions(app, body)
-        final_genres = body.finalOverrides.genreIds
-        if final_genres is not None and len(final_genres) < 3:
-            raise DomainError(400, "COMMON_INVALID_INPUT", "장르를 3개 이상 선택해 주세요")
         snap = await snapshot(
             conn,
             actor,
             persona,
-            body=body.model_dump(exclude_unset=True),
+            body=payload,
             previous=body.previousRecommendationId,
         )
         snap["requestKind"] = "GENRE"
         snap["idempotencyId"] = identity
         selected = snap["providerInput"]["preferences"].get("ottProviderIds", [])
         snap["selectedOttProviderIds"] = selected
-        snap["providerInput"]["preferences"]["ottProviderIds"] = await effective_ott_ids(app, selected)
+        if selected:
+            supported = supported_ott_ids(catalogs)
+            snap["providerInput"]["preferences"]["ottProviderIds"] = [
+                ott for ott in selected if ott in supported
+            ]
         usage_date = await charge(conn, actor, "GENRE_RECOMMENDATION")
         if actor.kind == "GUEST":
             await charge_guest_budget(conn, usage_date)

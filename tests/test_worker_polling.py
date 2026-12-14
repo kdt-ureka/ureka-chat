@@ -4,6 +4,7 @@ from socket import gaierror
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 import app.worker as worker
 from app.config import Settings
@@ -136,3 +137,12 @@ def test_connection_errors_back_off_and_reset_after_recovery(monkeypatch, caplog
 def test_unexpected_database_error_still_propagates(monkeypatch):
     with pytest.raises(ProgrammingError):
         run_loop(monkeypatch, jobs=[ProgrammingError(None, None, ValueError("bad SQL"))])
+
+
+def test_pool_timeout_backs_off_and_resumes_polling(monkeypatch):
+    error = PoolTimeoutError("pool busy")
+    maintenance, sleeps, _ = run_loop(
+        monkeypatch, maintenance_errors=[error], jobs=[error, True, error, False]
+    )
+    assert maintenance == [0.0, 1.0]
+    assert sleeps == [1, 2, 1, 0.5]
