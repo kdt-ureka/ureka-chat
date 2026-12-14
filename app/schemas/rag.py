@@ -65,6 +65,17 @@ LanguageCodes = Annotated[
 ]
 
 
+class PersonRef(StrictModel):
+    personId: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,17}$")]
+    name: str = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_name(self) -> Self:
+        if self.name.strip() != self.name:
+            raise ValueError("Person name has surrounding whitespace")
+        return self
+
+
 class Filters(StrictModel):
     media: Literal["movie", "series", "variety", "tv"] | None = None
     genresAny: Ints | None = None
@@ -85,6 +96,7 @@ class Filters(StrictModel):
     episodesMin: int | None = Field(default=None, ge=0)
     episodesMax: int | None = Field(default=None, ge=0)
     people: Names | None = None
+    personRefs: Annotated[list[PersonRef], Field(min_length=1, max_length=100)] | None = None
     referenceTitles: Names | None = None
     excludeTitles: Names | None = None
     scopeNote: Literal["episode"] | None = None
@@ -93,8 +105,20 @@ class Filters(StrictModel):
     def fields_and_ranges(self) -> Self:
         for name in self.model_fields_set:
             value = getattr(self, name)
-            if value is None or isinstance(value, list) and len(value) != len(set(value)):
+            if (
+                value is None
+                or name != "personRefs"
+                and isinstance(value, list)
+                and len(value) != len(set(value))
+            ):
                 raise ValueError("Null or duplicate filter")
+        if self.personRefs is not None:
+            names = {ref.name for ref in self.personRefs}
+            ids = {ref.personId for ref in self.personRefs}
+            if len(names) != len(self.personRefs) or len(ids) != len(self.personRefs):
+                raise ValueError("Duplicate person reference")
+            if not names.issubset(self.people or ()):
+                raise ValueError("Person reference must match a people filter")
         for included, excluded in (("countries", "countriesNone"), ("languages", "languagesNone")):
             if excluded not in self.model_fields_set:
                 continue

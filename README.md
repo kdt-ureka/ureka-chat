@@ -285,6 +285,11 @@ API와 worker는 각 프로세스에서 연결을 재사용합니다. 기본 상
 
 ### 체류시간 Agent 브라우저 API
 
+`CHAT_AGENT_PERSON_ENABLED`의 기본값은 `false`입니다. 환경별 recommend가
+`person`과 `personRefs`를 지원한 뒤에만 켭니다. 전송을 꺼도 이미 저장된 해석은
+후속 요청에 복원되므로, 두 서비스의 수신 지원을 유지합니다. 세부 계약은
+[ureka-docs #193](https://github.com/kdt-ureka/ureka-docs/pull/193)을 따릅니다.
+
 API-CHAT-018은 방문별 판단을 예약하고 `AGENT_BASE_URL`의 INT-AGENT-001을 호출합니다.
 API-CHAT-019는 제안을 접수하며 API-CHAT-015로 결과를 조회합니다. 첫 Agent 요청에는
 공개 사용자 메시지가 없어 상태 조회의 `userMessageId`가 `null`입니다.

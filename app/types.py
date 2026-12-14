@@ -26,6 +26,7 @@ class ProviderInput(TypedDict):
 
 
 class InputSnapshot(TypedDict):
+    agentPerson: NotRequired[dict[str, str]]
     screenConditions: NotRequired[JsonObject]
     finalOverrides: NotRequired[JsonObject]
     previousInterpretation: NotRequired[JsonObject | None]
