@@ -147,6 +147,34 @@ def test_genre_checks_catalog_without_holding_db_connection(flow):
     assert len(catalog_checks) >= 2 and set(catalog_checks) == {0}
 
 
+def test_blocked_genre_request_returns_401_before_catalog_outage(flow):
+    client, headers, _, url, _, _ = flow
+    create_custom(flow)
+    token = headers["Authorization"].removeprefix("Bearer ")
+    actor_id = jwt.decode(token, options={"verify_signature": False})["actor_id"]
+    with psycopg.connect(url) as conn:
+        conn.execute("UPDATE chat.participants SET status='BLOCKED' WHERE actor_id=%s", (actor_id,))
+
+    transport = app.state.provider_transport
+    catalog_calls = []
+
+    def unavailable(request):
+        if request.url.path == "/api/content/v1/catalogs":
+            catalog_calls.append(request)
+            return httpx.Response(503)
+        return transport.handle_request(request)
+
+    app.state.provider_transport = httpx.MockTransport(unavailable)
+    response = client.post(
+        "/api/chat/v1/recommendations",
+        json={"personaId": SYSTEM, "genreIds": GENRES},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json()["error"]["code"] == "AUTH_UNAUTHORIZED"
+    assert not catalog_calls
+
+
 def test_genre_recommendation(flow):
     client, headers, _, _, _, calls = flow
     response = client.post(

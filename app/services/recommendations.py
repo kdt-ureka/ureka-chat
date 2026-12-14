@@ -10,7 +10,7 @@ from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import supported_ott_ids, validate_conditions, validate_preferences
 from app.errors import DomainError
 from app.ids import new_id
-from app.repositories.actors import ensure_actor, lock_subject
+from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.schemas.chat import GenreInput
 from app.services.context import snapshot
@@ -41,11 +41,10 @@ async def recommend(app: FastAPI, actor: Actor, body: GenreInput, key: str | Non
     path = "/recommendations"
     payload = body.model_dump(exclude_unset=True)
     async with database() as conn:
-        await lock_subject(conn, actor)
+        await ensure_actor(conn, actor)
         await owned_persona(conn, actor, body.personaId)
         existing = await find_replay(conn, actor, endpoint, path, key, payload)
         if existing is not None:
-            await ensure_actor(conn, actor)
             return _replay(existing)
         await ensure_paid_calls_allowed(conn)
 
