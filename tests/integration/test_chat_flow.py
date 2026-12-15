@@ -1417,6 +1417,13 @@ def test_agent_visit_and_offer_are_idempotent_and_first_message_is_private(flow)
     assert status["userMessageId"] is None
     assert status["assistantMessage"]["recommendation"]["items"][0]["content"]["contentId"] == CONTENT
     assert "스릴러" in calls[-1]["query"]
+    detail = client.get(f"{base}/conversations/{ref['conversationId']}", headers=headers)
+    with psycopg.connect(url) as conn:
+        date = conn.execute(
+            "SELECT created_at AT TIME ZONE 'Asia/Seoul' FROM chat.conversations WHERE conversation_id=%s",
+            (ref["conversationId"],),
+        ).fetchone()[0]
+    assert detail.json()["data"]["conversation"]["title"] == f"스릴러 작품 추천 ({date.month}/{date.day})"
     history = client.get(f"{base}/conversations/{ref['conversationId']}/messages", headers=headers).json()[
         "data"
     ]

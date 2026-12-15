@@ -3,6 +3,7 @@ import json
 from fastapi import FastAPI
 from sqlalchemy import text
 
+from app import conversation_rules
 from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions
 from app.config import get_settings
@@ -167,6 +168,11 @@ async def accept_chat(
                     "대화는 최대 10개까지 만들 수 있습니다. 기존 대화를 삭제한 뒤 다시 시도해 주세요.",
                 )
             conversation = new_id()
+            title = conversation_title(body.text)
+            if offer_id is not None:
+                # Match the transaction timestamp used by conversations.created_at.
+                created_at = (await conn.execute(text("SELECT CURRENT_TIMESTAMP"))).scalar_one()
+                title = conversation_rules.agent_conversation_title(offer["keyword"]["name"], created_at)
             await conn.execute(
                 text(
                     "INSERT INTO chat.conversations(conversation_id,actor_id,persona_id,title) "
@@ -176,7 +182,7 @@ async def accept_chat(
                     "id": conversation,
                     "actor": actor.actor_id,
                     "persona": persona_id,
-                    "title": conversation_title(body.text) if offer_id is None else "새 대화",
+                    "title": title,
                 },
             )
         active = await conn.scalar(
