@@ -66,6 +66,7 @@ class JudgmentKeyword(StrictModel):
     type: Literal["GENRE", "PERSON"]
     name: str
     personId: PersonId | None = None
+    role: Literal["DIRECTOR"] | None = None
 
     @model_validator(mode="after")
     def validate_type(self) -> Self:
@@ -77,7 +78,12 @@ class JudgmentKeyword(StrictModel):
             PersonRef(personId=self.personId, name=self.name)
         if self.type == "GENRE" and "personId" in self.model_fields_set:
             raise ValueError("GENRE must omit personId")
+        if "role" in self.model_fields_set and (self.type != "PERSON" or self.role is None):
+            raise ValueError("role is allowed only for PERSON and must be DIRECTOR")
         return self
+
+    def identity(self) -> tuple[str, str | None]:
+        return self.type, self.personId if self.type == "PERSON" else self.name
 
 
 class JudgmentExecution(StrictModel):
@@ -96,6 +102,7 @@ class JudgmentMetadata(StrictModel):
 class JudgmentResponse(StrictModel):
     action: Literal["RECOMMEND", "NONE"]
     keyword: JudgmentKeyword | None = None
+    alternatives: list[JudgmentKeyword] | None = Field(default=None, min_length=1, max_length=2)
     reasonCode: Literal[
         "JUDGED",
         "DISABLED",
@@ -114,6 +121,12 @@ class JudgmentResponse(StrictModel):
                 raise ValueError("RECOMMEND requires a judged keyword")
         elif "keyword" in self.model_fields_set:
             raise ValueError("NONE must omit keyword")
+        if "alternatives" in self.model_fields_set:
+            if self.alternatives is None or self.keyword is None:
+                raise ValueError("alternatives require a recommendation and a nonempty list")
+            identities = {item.identity() for item in [self.keyword, *self.alternatives]}
+            if len(identities) != len(self.alternatives) + 1:
+                raise ValueError("alternative keywords must be distinct")
         return self
 
 

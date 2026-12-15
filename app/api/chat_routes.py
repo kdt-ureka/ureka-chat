@@ -78,12 +78,20 @@ async def genre_recommendation(
     return envelope(request, await recommend(request.app, actor, body, str(idempotency_key)), 201)
 
 
-@router.get("/conversations/{conversation_id}", response_model=Envelope[ConversationData])
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=Envelope[ConversationData],
+    response_model_exclude_unset=True,
+)
 async def get_conversation(request: Request, actor: CurrentActor, conversation_id: UUID) -> JSONResponse:
     return envelope(request, await conversation_detail(actor, str(conversation_id)))
 
 
-@router.patch("/conversations/{conversation_id}", response_model=Envelope[ConversationData])
+@router.patch(
+    "/conversations/{conversation_id}",
+    response_model=Envelope[ConversationData],
+    response_model_exclude_unset=True,
+)
 async def rename_conversation(
     request: Request, actor: CurrentActor, conversation_id: UUID, body: ConversationTitleInput
 ) -> JSONResponse:

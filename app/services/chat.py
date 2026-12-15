@@ -7,18 +7,32 @@ from app.adapters.auth import Actor, require_recommendation_member
 from app.adapters.providers import effective_ott_ids, validate_conditions
 from app.config import get_settings
 from app.conversation_rules import CONVERSATION_LIMIT, conversation_title
-from app.errors import DomainError, not_found
+from app.errors import DomainError, invalid, not_found
 from app.ids import new_id
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
 from app.schemas.chat import ConversationChatInput
 from app.services.context import snapshot
+from app.services.dwell import conversation_alternatives
 from app.services.idempotency import begin_key
 from app.services.paid_calls import ensure_paid_calls_allowed
 from app.services.personas import owned_persona
 from app.services.stored_results import stored_recommendation
 from app.services.usage import KST, charge
 from app.types import JsonObject
+
+
+def agent_query(keyword: JsonObject) -> tuple[str, JsonObject | None]:
+    name = keyword["name"]
+    if keyword["type"] == "GENRE":
+        return f"영화와 TV 작품을 가리지 않고 {name} 장르 작품 추천해 줘", None
+    person = {field: keyword[field] for field in ("personId", "name", "role") if field in keyword}
+    query = (
+        f"{name} 감독의 영화 연출작을 추천해 줘"
+        if person.get("role") == "DIRECTOR"
+        else f"{name}의 출연작이나 연출작 추천해 줘"
+    )
+    return query, person if "personId" in person else None
 
 
 async def accept_chat(
@@ -71,15 +85,7 @@ async def accept_chat(
                 }, True
             if not offer["valid"]:
                 raise not_found()
-            keyword = offer["keyword"]
-            name = keyword["name"]
-            if keyword["type"] == "PERSON" and keyword.get("personId") is not None:
-                agent_person = {"personId": keyword["personId"], "name": name}
-            query = (
-                f"영화와 TV 작품을 가리지 않고 {name} 장르 작품 추천해 줘"
-                if keyword["type"] == "GENRE"
-                else f"{name}의 출연작이나 연출작 추천해 줘"
-            )
+            query, agent_person = agent_query(offer["keyword"])
             body = ConversationChatInput(conversationId=None, text=query)
         assert body is not None
         body_json = body.model_dump(mode="json", exclude_unset=True)
@@ -132,8 +138,22 @@ async def accept_chat(
             {"id": conversation, "actor": actor.actor_id, "persona": persona_id},
         ):
             raise not_found()
+        alternative_index = body.agentAlternativeIndex
+        alternative = None
+        if alternative_index is not None:
+            alternatives = await conversation_alternatives(conn, actor, conversation) if conversation else []
+            if alternative_index >= len(alternatives):
+                raise invalid("다른 관심사 후보를 확인해 주세요")
+            alternative = alternatives[alternative_index]
+            query, agent_person = agent_query(alternative)
+        if (
+            agent_person is not None
+            and (alternative_index is not None or agent_person.get("role") == "DIRECTOR")
+            and not get_settings().chat_agent_person_enabled
+        ):
+            raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "인물 추천을 준비 중입니다")
         await ensure_paid_calls_allowed(conn)
-        if app is not None:
+        if app is not None and alternative_index is None:
             await validate_conditions(app, body)
         if conversation is None:
             count = await conn.scalar(
@@ -165,7 +185,15 @@ async def accept_chat(
         )
         if active:
             raise DomainError(409, "CHAT_REQUEST_IN_PROGRESS", "답변을 생성 중입니다")
-        snap = await snapshot(conn, actor, persona, body=body_json, conversation=conversation)
+        snapshot_body = body_json if alternative_index is None else {"text": query}
+        snap = await snapshot(
+            conn,
+            actor,
+            persona,
+            body=snapshot_body,
+            conversation=conversation,
+            alternative=alternative,
+        )
         if agent_person is not None:
             snap["agentPerson"] = agent_person
         snap["idempotencyId"] = identity

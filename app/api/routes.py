@@ -33,9 +33,12 @@ CurrentActor = Annotated[Actor, Depends(actor_from_token)]
 
 def envelope(request: Request, data: JsonObject, status: int = 200) -> JSONResponse:
     payload = {"data": data, "meta": {"requestId": request.state.request_id}}
-    model = request.scope["route"].response_model
+    route = request.scope["route"]
+    model = route.response_model
     if model is not None:
-        payload = model.model_validate(payload).model_dump(mode="json")
+        payload = model.model_validate(payload).model_dump(
+            mode="json", exclude_unset=route.response_model_exclude_unset
+        )
     return JSONResponse(payload, status_code=status)
 
 
