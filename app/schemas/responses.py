@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SerializerFunctionWrapHandler, field_serializer
+from pydantic.json_schema import SkipJsonSchema
 
 from app.services.usage import KST
 
@@ -127,8 +128,16 @@ class Conversation(PublicModel):
     updatedAt: datetime
 
 
+class AgentAlternative(PublicModel):
+    index: int
+    type: Literal["GENRE", "PERSON"]
+    name: str
+    role: Literal["DIRECTOR"] | SkipJsonSchema[None] = None
+
+
 class ConversationData(PublicModel):
     conversation: Conversation
+    agentAlternatives: list[AgentAlternative] | SkipJsonSchema[None] = None
 
 
 class ConversationList(PublicModel):

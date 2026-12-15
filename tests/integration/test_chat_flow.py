@@ -1647,3 +1647,90 @@ def test_plot_search_change_notices_restore_last_applied_state(flow, notice_flag
     assert calls[-1]["previousInterpretation"] == applied["interpretation"]
     assert calls[-1]["previousChangeNotApplied"] is True
     assert "previousConditionNoticeCode" not in calls[-1]
+
+
+@pytest.mark.parametrize("media", ["movie", "tv"])
+def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(flow, monkeypatch, media):
+    client, headers, _, url, result, calls = flow
+    monkeypatch.setenv("CHAT_AGENT_PERSON_ENABLED", "true")
+    monkeypatch.setenv("RECOMMEND_WATCHED_CONTENT_IDS_ENABLED", "true")
+    get_settings.cache_clear()
+    create_custom(flow)
+    result["dwellResponse"] = {
+        "action": "RECOMMEND",
+        "keyword": {"type": "GENRE", "name": "스릴러"},
+        "alternatives": [
+            {"type": "GENRE", "name": "로맨스"},
+            {"type": "PERSON", "name": "김가람", "personId": "12", "role": "DIRECTOR"},
+        ],
+        "reasonCode": "JUDGED",
+        "metadata": {"promptVersion": "v1", "modelVersion": "v1"},
+    }
+    base = "/api/chat/v1"
+    offer = client.post(
+        f"{base}/agent/judgments",
+        headers=headers,
+        json={"visitId": str(uuid4()), "openedContents": [], "clickedPeople": [], "searchCount": 0},
+    ).json()["data"]
+    assert "alternatives" not in offer
+    ref = client.post(f"{base}/agent/offers/{offer['offerId']}/chat-requests", headers=headers).json()[
+        "data"
+    ]["chatRequest"]
+    conversation = ref["conversationId"]
+    for _ in range(100):
+        state = client.get(f"{base}/chat-requests/{ref['chatRequestId']}", headers=headers).json()["data"][
+            "chatRequest"
+        ]
+        if state["status"] != "PROCESSING":
+            break
+        threading.Event().wait(0.02)
+    assert state["status"] == "COMPLETED"
+    watched = str(uuid4())
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            """
+            UPDATE chat.messages
+            SET payload=jsonb_set(
+                jsonb_set(payload, '{executionVersions,interpretation,effectiveConditions}',
+                    '{"minRuntimeMinutes":60,"excludeWatched":true}'::jsonb),
+                '{executionVersions,interpretation,filters,media}', to_jsonb(%s::text))
+            WHERE message_id=(SELECT assistant_message_id FROM chat.chat_requests WHERE chat_request_id=%s)
+            """,
+            (media, ref["chatRequestId"]),
+        )
+        conn.execute(
+            "INSERT INTO chat.watch_click_summaries(actor_id,content_id,last_ott_provider_id) "
+            "SELECT actor_id,%s,%s FROM chat.chat_requests WHERE chat_request_id=%s",
+            (watched, OTT, ref["chatRequestId"]),
+        )
+    detail = client.get(f"{base}/conversations/{conversation}", headers=headers).json()["data"]
+    assert detail["agentAlternatives"] == [
+        {"index": 0, "type": "GENRE", "name": "로맨스"},
+        {"index": 1, "type": "PERSON", "name": "김가람", "role": "DIRECTOR"},
+    ]
+    message = {"conversationId": conversation, "text": "다른 관심사", "agentAlternativeIndex": 1}
+    keyed = {**headers, "Idempotency-Key": str(uuid4())}
+    path = f"{base}/conversations/chat-requests"
+    invalid_response = client.post(path, headers=keyed, json={**message, "agentAlternativeIndex": 2})
+    assert invalid_response.status_code == 400
+    assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
+
+    result["recommendations"] = []
+    response = client.post(path, headers=keyed, json=message)
+    assert response.status_code == 200, response.text
+    assert "event: result" in response.text
+    assert calls[-1]["query"] == "김가람 감독의 영화 연출작을 추천해 줘"
+    assert calls[-1]["person"] == {"personId": "12", "name": "김가람", "role": "DIRECTOR"}
+    assert calls[-1]["previousInterpretation"] is None
+    expected_overrides = {"excludeWatched": True}
+    if media == "movie":
+        expected_overrides["minRuntimeMinutes"] = 60
+    assert calls[-1]["finalOverrides"] == expected_overrides
+    assert calls[-1]["watchedContentIds"] == [watched]
+    assert calls[-1]["excludedContentIds"] == [CONTENT]
+    assert "previousConditionNoticeCode" not in calls[-1]
+    assert "previousChangeNotApplied" not in calls[-1]
+    assert client.post(path, headers=keyed, json=message).status_code == 200
+    assert len(calls) == 2
+    assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 2
+    get_settings.cache_clear()

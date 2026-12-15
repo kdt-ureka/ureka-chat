@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import FastAPI
 from pydantic import Field
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.adapters.auth import Actor, require_member
 from app.adapters.dwell_agent import VisitSignals, request_dwell_judgment
@@ -20,7 +21,19 @@ DAILY_JUDGMENT_LIMIT = 5
 
 
 def public_keyword(keyword: JsonObject) -> JsonObject:
-    return {"type": keyword["type"], "name": keyword["name"]}
+    return {field: keyword[field] for field in ("type", "name", "role") if field in keyword}
+
+
+async def conversation_alternatives(conn: AsyncConnection, actor: Actor, conversation: str) -> list:
+    alternatives = await conn.scalar(
+        text(
+            "SELECT v.keyword->'alternatives' FROM chat.agent_visits v "
+            "JOIN chat.chat_requests r ON r.chat_request_id=v.accepted_request_id "
+            "WHERE v.actor_id=:actor AND r.actor_id=:actor AND r.conversation_id=:conversation"
+        ),
+        {"actor": actor.actor_id, "conversation": conversation},
+    )
+    return alternatives or []
 
 
 class VisitJudgmentInput(VisitSignals):
@@ -94,6 +107,8 @@ async def judge_visit(app: FastAPI, actor: Actor, body: VisitJudgmentInput) -> t
     keyword = None
     if judgment is not None and judgment.keyword is not None:
         keyword = judgment.keyword.model_dump(exclude_none=True)
+        if judgment.alternatives:
+            keyword["alternatives"] = [item.model_dump(exclude_none=True) for item in judgment.alternatives]
     async with database() as conn:
         await ensure_actor(conn, actor)
         if keyword is None:

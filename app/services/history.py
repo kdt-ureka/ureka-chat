@@ -11,6 +11,7 @@ from app.conversation_rules import CONVERSATION_LIMIT
 from app.errors import DomainError, not_found
 from app.repositories.actors import ensure_actor
 from app.repositories.database import database
+from app.services.dwell import conversation_alternatives, public_keyword
 from app.services.stored_results import stored_recommendation
 from app.types import JsonObject
 
@@ -66,9 +67,15 @@ async def conversation_detail(actor: Actor, conversation: str, *, title: str | N
             .mappings()
             .first()
         )
-    if row is None:
-        raise not_found()
-    return {"conversation": conversation_json(row)}
+        if row is None:
+            raise not_found()
+        alternatives = await conversation_alternatives(conn, actor, conversation) if title is None else []
+    result: JsonObject = {"conversation": conversation_json(row)}
+    if alternatives:
+        result["agentAlternatives"] = [
+            {"index": index, **public_keyword(keyword)} for index, keyword in enumerate(alternatives)
+        ]
+    return result
 
 
 async def conversations(actor: Actor, limit: int, cursor: str | None) -> JsonObject:

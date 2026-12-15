@@ -147,8 +147,11 @@ async def resolve_rag_result(
         "targetCount": 3,
     }
     person = snapshot.get("agentPerson")
-    if settings.chat_agent_person_enabled and not genre and previous is None and person is not None:
-        body["person"] = person
+    if not genre and previous is None and person is not None:
+        if settings.chat_agent_person_enabled:
+            body["person"] = person
+        elif person.get("role") == "DIRECTOR":
+            raise DomainError(503, "COMMON_SERVICE_UNAVAILABLE", "인물 추천을 준비 중입니다")
     if split_watched and confirmed_watched is not None:
         body["watchedContentIds"] = sorted(confirmed_watched)
     if settings.chat_recommend_notice_context_enabled and not genre:

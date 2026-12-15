@@ -68,9 +68,12 @@ LanguageCodes = Annotated[
 class PersonRef(StrictModel):
     personId: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,17}$")]
     name: str = Field(min_length=1, max_length=100)
+    role: Literal["DIRECTOR"] | None = None
 
     @model_validator(mode="after")
     def validate_name(self) -> Self:
+        if "role" in self.model_fields_set and self.role is None:
+            raise ValueError("role cannot be null")
         if self.name.strip() != self.name:
             raise ValueError("Person name has surrounding whitespace")
         return self

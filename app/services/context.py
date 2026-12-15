@@ -20,6 +20,7 @@ async def snapshot(
     body: JsonObject,
     conversation: str | None = None,
     previous: str | None = None,
+    alternative: bool = False,
 ) -> InputSnapshot:
     refs = []
     # Explicit references must belong to this actor/persona. Empty/failed results
@@ -76,6 +77,7 @@ async def snapshot(
                     SELECT identity, interpretation, message_code FROM (
                         SELECT identity, completed_at, interpretation, message_code FROM completed_chat
                         WHERE response_type IN ('RECOMMEND','CLARIFY','CONDITION_NOTICE')
+                          AND (NOT :alternative OR response_type='RECOMMEND')
                           AND message_code IS DISTINCT FROM 'CONDITION_LIMIT_EXCEEDED'
                           AND message_code IS DISTINCT FROM 'CONDITION_TARGET_UNSPECIFIED'
                         UNION ALL
@@ -92,7 +94,12 @@ async def snapshot(
                 FROM (SELECT 1) anchor LEFT JOIN latest ON TRUE LEFT JOIN restored ON TRUE
                 """
                 ),
-                {"actor": actor.actor_id, "persona": persona["persona_id"], "conversation": conversation},
+                {
+                    "actor": actor.actor_id,
+                    "persona": persona["persona_id"],
+                    "conversation": conversation,
+                    "alternative": alternative,
+                },
             )
         )
         .mappings()
@@ -127,7 +134,22 @@ async def snapshot(
             "targetCount": 3,
         },
     }
-    if history and history["latest_type"] == "CONDITION_NOTICE" and isinstance(previous_interpretation, dict):
+    if alternative:
+        overrides = {}
+        if isinstance(previous_interpretation, dict):
+            effective = previous_interpretation.get("effectiveConditions", {})
+            media = previous_interpretation.get("filters", {}).get("media")
+            if media not in {"tv", "series", "variety"}:
+                for key in ("minRuntimeMinutes", "maxRuntimeMinutes"):
+                    if effective.get(key) is not None:
+                        overrides[key] = effective[key]
+            if effective.get("excludeWatched") is True:
+                overrides["excludeWatched"] = True
+        result["previousInterpretation"] = None
+        result["finalOverrides"] = overrides
+    elif (
+        history and history["latest_type"] == "CONDITION_NOTICE" and isinstance(previous_interpretation, dict)
+    ):
         latest_id, restored_id = history["latest_id"], history["restored_id"]
         restored_code = history["restored_code"]
         if history["latest_code"] in CHANGE_NOTICE_CODES:

@@ -99,6 +99,14 @@ class WatchInput(BaseModel):
 
 class ConversationChatInput(ChatInput):
     conversationId: UUID | None = Field()
+    agentAlternativeIndex: int | SkipJsonSchema[None] = Field(default=None, ge=0)
+
+    @field_validator("agentAlternativeIndex")
+    @classmethod
+    def validate_alternative_index(cls, value: int | None) -> int:
+        if value is None:
+            raise ValueError("agentAlternativeIndex cannot be null")
+        return value
 
     @field_validator("conversationId", mode="before")
     @classmethod
