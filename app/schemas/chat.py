@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, field_validator, model_validator
@@ -99,7 +100,7 @@ class WatchInput(BaseModel):
 
 class ConversationChatInput(ChatInput):
     conversationId: UUID | None = Field()
-    agentAlternativeIndex: int | SkipJsonSchema[None] = Field(default=None, ge=0)
+    agentAlternativeIndex: Annotated[int, Field(ge=0)] | SkipJsonSchema[None] = None
 
     @field_validator("agentAlternativeIndex")
     @classmethod

@@ -1711,6 +1711,12 @@ def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(fl
     message = {"conversationId": conversation, "text": "다른 관심사", "agentAlternativeIndex": 1}
     keyed = {**headers, "Idempotency-Key": str(uuid4())}
     path = f"{base}/conversations/chat-requests"
+    null_response = client.post(path, headers=keyed, json={**message, "agentAlternativeIndex": None})
+    assert null_response.status_code == 400
+    assert null_response.json()["error"]["code"] == "COMMON_INVALID_INPUT"
+    assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
+    assert len(calls) == 1
+
     invalid_response = client.post(path, headers=keyed, json={**message, "agentAlternativeIndex": 2})
     assert invalid_response.status_code == 400
     assert client.get(f"{base}/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
