@@ -11,6 +11,8 @@ from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES, is_se
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
+TV_DOMINANT_GENRES = frozenset({"어린이", "뉴스", "리얼리티", "토크쇼"})
+
 
 async def snapshot(
     conn: AsyncConnection,
@@ -20,7 +22,7 @@ async def snapshot(
     body: JsonObject,
     conversation: str | None = None,
     previous: str | None = None,
-    alternative: bool = False,
+    alternative: JsonObject | None = None,
 ) -> InputSnapshot:
     refs = []
     # Explicit references must belong to this actor/persona. Empty/failed results
@@ -98,7 +100,7 @@ async def snapshot(
                     "actor": actor.actor_id,
                     "persona": persona["persona_id"],
                     "conversation": conversation,
-                    "alternative": alternative,
+                    "alternative": alternative is not None,
                 },
             )
         )
@@ -134,12 +136,13 @@ async def snapshot(
             "targetCount": 3,
         },
     }
-    if alternative:
+    if alternative is not None:
         overrides = {}
         if isinstance(previous_interpretation, dict):
             effective = previous_interpretation.get("effectiveConditions", {})
             media = previous_interpretation.get("filters", {}).get("media")
-            if media not in {"tv", "series", "variety"}:
+            tv_genre = alternative["type"] == "GENRE" and alternative["name"] in TV_DOMINANT_GENRES
+            if media not in {"tv", "series", "variety"} and not tv_genre:
                 for key in ("minRuntimeMinutes", "maxRuntimeMinutes"):
                     if effective.get(key) is not None:
                         overrides[key] = effective[key]

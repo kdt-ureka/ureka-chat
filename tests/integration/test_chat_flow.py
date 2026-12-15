@@ -1649,8 +1649,21 @@ def test_plot_search_change_notices_restore_last_applied_state(flow, notice_flag
     assert "previousConditionNoticeCode" not in calls[-1]
 
 
-@pytest.mark.parametrize("media", ["movie", "tv"])
-def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(flow, monkeypatch, media):
+@pytest.mark.parametrize(
+    ("media", "genre", "keep_runtime"),
+    [
+        ("movie", None, True),
+        ("tv", None, False),
+        ("movie", "로맨스", True),
+        ("movie", "어린이", False),
+        ("movie", "뉴스", False),
+        ("movie", "리얼리티", False),
+        ("movie", "토크쇼", False),
+    ],
+)
+def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(
+    flow, monkeypatch, media, genre, keep_runtime
+):
     client, headers, _, url, result, calls = flow
     monkeypatch.setenv("CHAT_AGENT_PERSON_ENABLED", "true")
     monkeypatch.setenv("RECOMMEND_WATCHED_CONTENT_IDS_ENABLED", "true")
@@ -1660,7 +1673,7 @@ def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(fl
         "action": "RECOMMEND",
         "keyword": {"type": "GENRE", "name": "스릴러"},
         "alternatives": [
-            {"type": "GENRE", "name": "로맨스"},
+            {"type": "GENRE", "name": genre or "로맨스"},
             {"type": "PERSON", "name": "김가람", "personId": "12", "role": "DIRECTOR"},
         ],
         "reasonCode": "JUDGED",
@@ -1705,10 +1718,14 @@ def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(fl
         )
     detail = client.get(f"{base}/conversations/{conversation}", headers=headers).json()["data"]
     assert detail["agentAlternatives"] == [
-        {"index": 0, "type": "GENRE", "name": "로맨스"},
+        {"index": 0, "type": "GENRE", "name": genre or "로맨스"},
         {"index": 1, "type": "PERSON", "name": "김가람", "role": "DIRECTOR"},
     ]
-    message = {"conversationId": conversation, "text": "다른 관심사", "agentAlternativeIndex": 1}
+    message = {
+        "conversationId": conversation,
+        "text": "다른 관심사",
+        "agentAlternativeIndex": 0 if genre else 1,
+    }
     keyed = {**headers, "Idempotency-Key": str(uuid4())}
     path = f"{base}/conversations/chat-requests"
     null_response = client.post(path, headers=keyed, json={**message, "agentAlternativeIndex": None})
@@ -1725,11 +1742,15 @@ def test_agent_alternative_is_persisted_and_starts_fresh_in_same_conversation(fl
     response = client.post(path, headers=keyed, json=message)
     assert response.status_code == 200, response.text
     assert "event: result" in response.text
-    assert calls[-1]["query"] == "김가람 감독의 영화 연출작을 추천해 줘"
-    assert calls[-1]["person"] == {"personId": "12", "name": "김가람", "role": "DIRECTOR"}
+    if genre:
+        assert calls[-1]["query"] == f"영화와 TV 작품을 가리지 않고 {genre} 장르 작품 추천해 줘"
+        assert "person" not in calls[-1]
+    else:
+        assert calls[-1]["query"] == "김가람 감독의 영화 연출작을 추천해 줘"
+        assert calls[-1]["person"] == {"personId": "12", "name": "김가람", "role": "DIRECTOR"}
     assert calls[-1]["previousInterpretation"] is None
     expected_overrides = {"excludeWatched": True}
-    if media == "movie":
+    if keep_runtime:
         expected_overrides["minRuntimeMinutes"] = 60
     assert calls[-1]["finalOverrides"] == expected_overrides
     assert calls[-1]["watchedContentIds"] == [watched]

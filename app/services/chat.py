@@ -139,11 +139,13 @@ async def accept_chat(
         ):
             raise not_found()
         alternative_index = body.agentAlternativeIndex
+        alternative = None
         if alternative_index is not None:
             alternatives = await conversation_alternatives(conn, actor, conversation) if conversation else []
             if alternative_index >= len(alternatives):
                 raise invalid("다른 관심사 후보를 확인해 주세요")
-            query, agent_person = agent_query(alternatives[alternative_index])
+            alternative = alternatives[alternative_index]
+            query, agent_person = agent_query(alternative)
         if (
             agent_person is not None
             and (alternative_index is not None or agent_person.get("role") == "DIRECTOR")
@@ -190,7 +192,7 @@ async def accept_chat(
             persona,
             body=snapshot_body,
             conversation=conversation,
-            alternative=alternative_index is not None,
+            alternative=alternative,
         )
         if agent_person is not None:
             snap["agentPerson"] = agent_person
