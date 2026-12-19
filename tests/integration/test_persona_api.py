@@ -159,7 +159,7 @@ def test_invalid_genres_no_creation(api):
     client, headers, _, _ = api
     response = client.post(
         "/api/chat/v1/personas",
-        json={"genreIds": GENRES[:2]},
+        json={"genreIds": [str(uuid4())]},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert response.status_code == 400, "AC-T07-PROTECTED"
