@@ -71,7 +71,7 @@ def test_edit_name_and_preferences_together(flow):
         {"name": 1},
         {"name": "New", "preferences": None},
         {"extra": "New"},
-        {"name": "New", "preferences": {"genreIds": GENRES[:2], "ottProviderIds": []}},
+        {"name": "New", "preferences": {"genreIds": [GENRES[0]] * 2, "ottProviderIds": []}},
     ],
 )
 def test_invalid_edit_does_not_change_persona(flow, body):

@@ -8,7 +8,7 @@ CountryCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    genreIds: list[str] = Field(min_length=3)
+    genreIds: list[str]
     ottProviderIds: list[str] = Field(default_factory=list)
     eraIds: list[str] = Field(default_factory=list)
 

@@ -69,7 +69,7 @@ def test_input_has_safe_field_details(flow):
     client, headers, *_ = flow
     r = client.post(
         "/api/chat/v1/personas",
-        json={"genreIds": GENRES[:2]},
+        json={"genreIds": None},
         headers={**headers, "Idempotency-Key": str(uuid4())},
     )
     assert r.status_code == 400
@@ -278,6 +278,77 @@ def test_worker_timeout_message_sse_state_and_replay(flow, monkeypatch, failure)
     assert replay.json()["data"]["chatRequest"]["status"] == "FAILED"
     assert client.get(state_path, headers=headers).json()["data"]["chatRequest"]["error"] == state["error"]
     assert client.get("/api/chat/v1/message-quota", headers=headers).json()["data"]["chatQuota"]["used"] == 1
+
+
+def test_empty_onboarding_creates_once_without_ai_and_can_chat(flow):
+    client, headers, _, _, result, calls = flow
+    path = "/api/chat/v1/personas"
+    create_headers = {**headers, "Idempotency-Key": str(uuid4())}
+    body = {"genreIds": [], "ottProviderIds": [], "countryCodes": []}
+    created = client.post(path, json=body, headers=create_headers)
+    assert created.status_code == 201
+    persona = created.json()["data"]["persona"]
+    assert persona["type"] == "CUSTOM"
+    assert persona["name"] == "유레카"
+    assert persona["preferences"] == {**body, "eraIds": []}
+    replay = client.post(path, json={"genreIds": []}, headers=create_headers)
+    assert replay.json()["data"]["persona"] == persona
+    again = client.post(path, json=body, headers={**headers, "Idempotency-Key": str(uuid4())})
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "PERSONA_CUSTOM_EXISTS"
+    assert client.get(path, headers=headers).json()["data"]["customPersona"] == persona
+    assert app.state.test_ai_calls == []
+    result["recommendations"] = [{"contentId": CONTENT, "reason": "추천 이유"}]
+    response = client.post(
+        "/api/chat/v1/conversations/chat-requests",
+        json={"conversationId": None, "text": "영화 추천해 줘"},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert "event: done" in response.text
+    assert calls[-1]["preferences"]["genreIds"] == []
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_short_genre_selection_and_clear(flow, count):
+    client, headers, *_ = flow
+    path = "/api/chat/v1/personas"
+    response = client.post(
+        path, json={"genreIds": GENRES[:count]}, headers={**headers, "Idempotency-Key": str(uuid4())}
+    )
+    assert response.status_code == 201
+    persona = response.json()["data"]["persona"]
+    assert persona["preferences"]["genreIds"] == GENRES[:count]
+    for genres in ([], GENRES[:1], GENRES[:2]):
+        updated = client.patch(
+            f"{path}/{persona['personaId']}",
+            json={"preferences": {"genreIds": genres, "ottProviderIds": []}},
+            headers=headers,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["data"]["persona"]["preferences"]["genreIds"] == genres
+        assert updated.json()["data"]["persona"]["name"] == persona["name"]
+    assert len(app.state.test_ai_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "field,catalog,key",
+    [
+        ("ottProviderIds", "otts", "ottProviderId"),
+        ("eraIds", "eras", "id"),
+        ("countryCodes", "countries", "code"),
+    ],
+)
+def test_non_genre_preference_still_uses_ai(flow, field, catalog, key):
+    client, headers, _, _, result, _ = flow
+    value = "KR" if field == "countryCodes" else str(uuid4())
+    result["catalogOverrides"] = {catalog: [{key: value}]}
+    response = client.post(
+        "/api/chat/v1/personas",
+        json={"genreIds": [], field: [value]},
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert response.status_code == 201
+    assert len(app.state.test_ai_calls) == 1
 
 
 def test_ignored_content_is_excluded_until_expiry(flow):

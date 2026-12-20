@@ -65,7 +65,7 @@ docker compose run --rm test python -m pytest -q tests/integration/test_chat_flo
 
 ## 구현 범위
 
-- API-CHAT-004·005: 시스템/본인 커스텀 목록, 회원당 하나 생성, 유효 장르 최소 3개.
+- API-CHAT-004·005: 시스템/본인 커스텀 목록, 회원당 하나 생성. 커스텀 생성·취향 수정은 `genreIds` 배열이 필수이며 빈 배열도 허용합니다. 장르·OTT·시대·국가가 모두 비면 AI 호출 없이 기본 정보로 CUSTOM(유레카)을 저장합니다. 시스템 추천은 유효 장르 최소 3개를 유지합니다.
 - API-CHAT-006: 이름 단독·취향 단독·동시 수정과 기존 대화 유지. 이름은 NFC/trim 후 1~20자이며 줄바꿈을 허용하지 않습니다.
 - API-CHAT-008·010: 시스템 장르 추천, 별도 한도, 직전 다음 한 번 제외, 검증된 시청처 링크와 멱등 시청 기록.
 - API-CHAT-011~013: 소유자 대화 목록·대화·메시지 페이지 조회.
@@ -145,7 +145,7 @@ docker compose -f compose.yaml -f compose.ai.yaml up -d api worker
 | AI_PERSONA_MODEL | gemini-3.1-flash-lite |
 | AI_MAX_ATTEMPTS | 페르소나 생성 호출 기본3, 최초 포함1~4, 성공 즉시 종료 |
 
-페르소나 생성은 persona-v1 프롬프트와 엄격한 구조화 응답을 사용합니다. app.ai의 ai_attempt 로그에는 요청 번호·단계·모델·프롬프트·시도·HTTP 상태·검증 오류 라벨만 기록합니다. 원문·실제 잘못된 값·토큰·actor ID는 기록하지 않습니다. recommend의 계측은 검증된 응답 metadata로 별도 저장하며 chat AI 호출로 중복 집계하지 않습니다.
+취향을 하나 이상 선택한 페르소나 생성은 persona-v1 프롬프트와 엄격한 구조화 응답을 사용합니다. app.ai의 ai_attempt 로그에는 요청 번호·단계·모델·프롬프트·시도·HTTP 상태·검증 오류 라벨만 기록합니다. 원문·실제 잘못된 값·토큰·actor ID는 기록하지 않습니다. recommend의 계측은 검증된 응답 metadata로 별도 저장하며 chat AI 호출로 중복 집계하지 않습니다.
 
 실제 검색/embedding 데이터·content의 TV 필터 계약은 별도 확인이 필요합니다. 이 저장소의 합성 HTTP 테스트 통과는 실제 검색·AI 품질·평가 통과를 뜻하지 않습니다. recommend 구현은 담당자 나종원 영역이며 이 PR에서 변경하지 않습니다.
 

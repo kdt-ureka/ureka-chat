@@ -111,21 +111,30 @@ async def _create_persona(
             response = existing["response_snapshot"]
             response["persona"]["preferences"].setdefault("countryCodes", [])
             return response, existing["http_status"]
-        await validate_preferences(app, body)
+        has_preferences = any(preferences.values())
+        if has_preferences:
+            await validate_preferences(app, body)
         exists = await conn.scalar(
             text("SELECT 1 FROM chat.personas WHERE owner_user_id=:user"), {"user": actor.user_id}
         )
         if exists:
             raise DomainError(409, "PERSONA_CUSTOM_EXISTS", "이미 커스텀 페르소나가 있습니다")
-        await ensure_paid_calls_allowed(conn)
-        profile = await generate(
-            app,
-            "persona",
-            {"preferences": fingerprint_body},
-            PersonaProfile,
-            datetime.now(timezone.utc) + timedelta(seconds=15),
-            deferred_metrics=metrics,
-        )
+        if has_preferences:
+            await ensure_paid_calls_allowed(conn)
+            profile = await generate(
+                app,
+                "persona",
+                {"preferences": fingerprint_body},
+                PersonaProfile,
+                datetime.now(timezone.utc) + timedelta(seconds=15),
+                deferred_metrics=metrics,
+            )
+        else:
+            profile = {
+                "name": "유레카",
+                "description": "지금 보고 싶은 작품을 함께 찾아드려요.",
+                "personaInstructions": "저장된 취향을 추측하지 말고 사용자가 요청한 조건에 맞춰 추천한다.",
+            }
         if (
             any(
                 not isinstance(profile.get(k), str) or not profile[k].strip()
