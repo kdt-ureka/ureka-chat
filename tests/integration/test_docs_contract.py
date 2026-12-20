@@ -2,6 +2,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 
 from app.main import app
@@ -348,3 +349,35 @@ def test_non_genre_preference_still_uses_ai(flow, field, catalog, key):
     )
     assert response.status_code == 201
     assert len(app.state.test_ai_calls) == 1
+
+
+def test_ignored_content_is_excluded_until_expiry(flow):
+    client, headers, token, url, result, calls = flow
+    create_custom(flow)
+    result["recommendations"] = []
+
+    def excluded():
+        response = client.post(
+            "/api/chat/v1/conversations/chat-requests",
+            json={"conversationId": None, "text": "new conversation"},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
+        )
+        assert "event: done" in response.text
+        return calls[-1]["excludedContentIds"]
+
+    assert excluded() == []
+    path = f"/api/chat/v1/users/me/ignored-contents/{CONTENT}"
+    assert client.put(path, headers=headers).status_code == 200
+    assert excluded() == [CONTENT], "REC-007-CHAT"
+    assert recommend(flow, conditions={}).status_code == 201
+    assert calls[-1]["excludedContentIds"] == [CONTENT], "REC-007-GENRE"
+    other = str(uuid4())
+    other_headers = {"Authorization": "Bearer " + token(sub=other, actor_id=other)}
+    assert recommend((client, other_headers), conditions={}).status_code == 201
+    assert calls[-1]["excludedContentIds"] == [], "REC-007-OTHER-USER"
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "UPDATE chat.ignored_contents SET created_at=now() - interval '4 months', "
+            "expires_at=now() - interval '1 month'"
+        )
+    assert excluded() == [], "REC-007-EXPIRED"

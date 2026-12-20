@@ -1,4 +1,5 @@
 from copy import deepcopy
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
@@ -11,7 +12,20 @@ from app.schemas.rag import CHANGE_NOTICE_CODES, UNSUPPORTED_NOTICE_CODES, is_se
 from app.tracing import request_id
 from app.types import InputSnapshot, JsonObject
 
+# Same limit as ignoredContentIds in the click preference contract.
+IGNORED_CONTENT_LIMIT = 200
 TV_DOMINANT_GENRES = frozenset({"어린이", "뉴스", "리얼리티", "토크쇼"})
+
+
+async def active_ignored_content_ids(conn: AsyncConnection, user_id: str) -> list[UUID]:
+    rows = await conn.execute(
+        text(
+            "SELECT content_id FROM chat.ignored_contents WHERE user_id=:user AND expires_at>clock_timestamp() "
+            "ORDER BY created_at DESC, content_id LIMIT :limit"
+        ),
+        {"user": user_id, "limit": IGNORED_CONTENT_LIMIT},
+    )
+    return list(rows.scalars())
 
 
 async def snapshot(
@@ -57,7 +71,10 @@ async def snapshot(
             ),
             {"actor": actor.actor_id, "persona": persona["persona_id"]},
         )
-    excluded = list(dict.fromkeys(str(content_id) for content_id in items.scalars()))
+    shown = items.scalars().all()
+    ignored = [] if actor.user_id is None else await active_ignored_content_ids(conn, actor.user_id)
+    # Ignored works come first so the 1,000-item trim drops shown works before them.
+    excluded = list(dict.fromkeys(str(content_id) for content_id in [*ignored, *shown]))
     history = (
         (
             await conn.execute(
